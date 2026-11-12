@@ -1,0 +1,132 @@
+{
+  "uid": "weather-app",
+  "title": "Weather app",
+  "tags": ["weather-app"],
+  "timezone": "browser",
+  "schemaVersion": 41,
+  "time": {"from": "now-1h", "to": "now"},
+  "refresh": "1m",
+  "templating": {
+    "list": [
+      {
+        "name": "namespace",
+        "label": "Environment",
+        "type": "custom",
+        "query": "weather-app",
+        "current": {"text": "weather-app", "value": "weather-app"},
+        "options": [
+          {"text": "weather-app", "value": "weather-app", "selected": true}
+        ]
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Requests by status",
+      "description": "User requests per second, by HTTP status. Probes and /metrics are not counted.",
+      "datasource": {"type": "prometheus", "uid": "mimir"},
+      "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8},
+      "fieldConfig": {"defaults": {"unit": "reqps"}, "overrides": []},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "mimir"},
+          "expr": "sum by (status) (rate(weather_http_requests_total{namespace=\"$namespace\"}[$__rate_interval]))",
+          "legendFormat": "{{status}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "5xx ratio",
+      "description": "Share of user requests answered with a 5xx error. No data means no 5xx.",
+      "datasource": {"type": "prometheus", "uid": "mimir"},
+      "gridPos": {"x": 12, "y": 0, "w": 4, "h": 8},
+      "fieldConfig": {"defaults": {"unit": "percentunit"}, "overrides": []},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "mimir"},
+          "expr": "sum(rate(weather_http_requests_total{namespace=\"$namespace\",status=~\"5..\"}[$__rate_interval])) / sum(rate(weather_http_requests_total{namespace=\"$namespace\"}[$__rate_interval]))"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Pods up",
+      "description": "Pods whose /metrics Alloy can scrape, per release (image tag).",
+      "datasource": {"type": "prometheus", "uid": "mimir"},
+      "gridPos": {"x": 16, "y": 0, "w": 8, "h": 8},
+      "fieldConfig": {"defaults": {"min": 0, "decimals": 0}, "overrides": []},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "mimir"},
+          "expr": "sum by (release) (up{job=\"weather-app\",namespace=\"$namespace\"})",
+          "legendFormat": "{{release}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Latency p95 by endpoint",
+      "description": "95% of requests to each endpoint finish faster than this.",
+      "datasource": {"type": "prometheus", "uid": "mimir"},
+      "gridPos": {"x": 0, "y": 8, "w": 12, "h": 8},
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "mimir"},
+          "expr": "histogram_quantile(0.95, sum by (le, endpoint) (rate(weather_http_request_duration_seconds_bucket{namespace=\"$namespace\"}[$__rate_interval])))",
+          "legendFormat": "{{endpoint}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "bargauge",
+      "title": "Top cities",
+      "description": "Lookups per city since the pods started (resets when a pod restarts).",
+      "datasource": {"type": "prometheus", "uid": "mimir"},
+      "gridPos": {"x": 12, "y": 8, "w": 12, "h": 8},
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "reduceOptions": {"values": false, "calcs": ["lastNotNull"], "fields": ""}
+      },
+      "fieldConfig": {"defaults": {"unit": "short", "decimals": 0}, "overrides": []},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "mimir"},
+          "expr": "topk(10, sum by (city, country) (weather_city_lookups_total{namespace=\"$namespace\"}))",
+          "legendFormat": "{{city}}, {{country}}",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "logs",
+      "title": "App logs",
+      "description": "stdout of the weather-app containers, collected by Alloy.",
+      "datasource": {"type": "loki", "uid": "loki"},
+      "gridPos": {"x": 0, "y": 16, "w": 24, "h": 10},
+      "options": {"showTime": true, "sortOrder": "Descending", "wrapLogMessage": true},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "loki", "uid": "loki"},
+          "expr": "{namespace=\"$namespace\", container=\"weather-app\"}"
+        }
+      ]
+    }
+  ]
+}

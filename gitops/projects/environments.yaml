@@ -1,0 +1,35 @@
+# The on-demand environments (gitops/applications/environments.yaml): namespaces env-* and the kinds the
+# weather-app chart creates there, plus the environment's quota. Namespace: CreateNamespace needs it
+# (it cannot be limited by name; the ApplicationSet only ever creates env-<name>).
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: environments
+  namespace: argocd
+spec:
+  description: On-demand environments from the environments repository (IDP)
+  sourceRepos:
+    - https://gitlab.amonsul.org/mark.etlis/weather-app-deploy.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: env-*
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+  namespaceResourceWhitelist:
+    - group: argoproj.io
+      kind: Rollout
+    - group: argoproj.io
+      kind: AnalysisTemplate
+    - group: ""
+      kind: Service
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+    - group: gateway.k8s.aws
+      kind: ListenerRuleConfiguration
+    - group: networking.k8s.io
+      kind: NetworkPolicy
+    - group: ""
+      kind: ResourceQuota
+    - group: ""
+      kind: LimitRange

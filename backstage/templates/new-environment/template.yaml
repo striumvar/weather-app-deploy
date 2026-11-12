@@ -1,0 +1,70 @@
+apiVersion: scaffolder.backstage.io/v1beta3
+kind: Template
+metadata:
+  name: new-environment
+  title: New environment
+  description: >-
+    Your own copy of the Weather App at https://env-<name>.amonsul.org (operator IPs only), running the
+    image you pick. Ready in about 5 minutes; removed automatically after its expiry date.
+  tags: [environment]
+spec:
+  owner: group:platform
+  type: environment
+  parameters:
+    - title: Environment
+      required: [name, image, size, expires, owner]
+      properties:
+        name:
+          title: Name
+          type: string
+          description: Lowercase letters, digits and hyphens; becomes env-<name>.amonsul.org.
+          pattern: '^[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?$'
+        image:
+          title: Image tag
+          type: string
+          description: A tag of amonsul-eks-weather-app in ECR (production-v*, candidate-<commit>).
+          default: production-v5.0.30
+        size:
+          title: Size
+          type: string
+          description: "small: 0.5 CPU and 1 GiB for the namespace; medium: 1 CPU and 2 GiB."
+          enum: [small, medium]
+          default: small
+        expires:
+          title: Expires on
+          type: string
+          format: date
+          description: The environment is deleted after this day (UTC).
+        owner:
+          title: Owner
+          type: string
+          default: mark.etlis
+  steps:
+    - id: render
+      name: Write the environment file
+      action: fetch:template
+      input:
+        url: ./skeleton
+        targetPath: environments
+        values:
+          name: ${{ parameters.name }}
+          image: ${{ parameters.image }}
+          size: ${{ parameters.size }}
+          expires: ${{ parameters.expires }}
+          owner: ${{ parameters.owner }}
+    - id: push
+      name: Add it to the environments repository
+      action: gitlab:repo:push
+      input:
+        repoUrl: gitlab.amonsul.org?owner=mark.etlis&repo=environments
+        branchName: main
+        commitMessage: Create environment ${{ parameters.name }}
+        sourcePath: environments
+        targetPath: environments
+        commitAction: create
+  output:
+    links:
+      - title: Open the environment (ready in about 5 minutes)
+        url: https://env-${{ parameters.name }}.amonsul.org
+      - title: Environment status in Grafana
+        url: https://grafana.amonsul.org/d/environments

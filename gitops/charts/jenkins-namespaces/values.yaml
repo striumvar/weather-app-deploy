@@ -1,0 +1,76 @@
+# Account and project prefix: gitops/values/permanent.yaml. Cluster addresses: gitops/values/eks.yaml.
+
+# Pod Security admission per namespace. ci builds images with kaniko (root, default capabilities:
+# baseline); the Terraform pods run as non-root with everything dropped (restricted).
+namespaces:
+  - name: ci
+    labels:
+      pod-security.kubernetes.io/enforce: baseline
+      pod-security.kubernetes.io/warn: restricted
+      pod-security.kubernetes.io/audit: restricted
+  - name: ci-terraform
+    labels:
+      pod-security.kubernetes.io/enforce: restricted
+      pod-security.kubernetes.io/warn: restricted
+      pod-security.kubernetes.io/audit: restricted
+  # The release pipeline: tags, signs and deploys production images. Definition only from production.
+  - name: ci-release
+    labels:
+      pod-security.kubernetes.io/enforce: restricted
+      pod-security.kubernetes.io/warn: restricted
+      pod-security.kubernetes.io/audit: restricted
+
+# The Jenkins controller starts pods in each namespace with its own token
+# (scripts/bootstrap-cluster.sh copies the tokens to SSM for Jenkins).
+cloudAccess:
+  - namespace: ci
+    name: jenkins-controller
+  - namespace: ci-terraform
+    name: jenkins-terraform-controller
+  - namespace: ci-release
+    name: jenkins-release-controller
+
+# Service accounts of the build pods, each with its AWS role (IRSA): <projectPrefix>-<awsRole>.
+buildServiceAccounts:
+  - namespace: ci
+    name: jenkins-agent
+    awsRole: jenkins-agent-role
+  - namespace: ci-terraform
+    name: terraform-runner
+    awsRole: terraform-pipeline-role
+  - namespace: ci-release
+    name: release-runner
+    awsRole: release-role
+
+# Read access for the release pipeline (ci-release) to follow Argo CD and the app.
+readOnlyGrants:
+  - name: jenkins-release-observer
+    namespace: argocd
+    serviceAccount: {namespace: ci-release, name: release-runner}
+    rules:
+      - apiGroups: ["argoproj.io"]
+        resources: ["applications"]
+        verbs: ["get", "list", "watch"]
+  - name: jenkins-weather-observer
+    namespace: weather-app
+    serviceAccount: {namespace: ci-release, name: release-runner}
+    rules:
+      - apiGroups: [""]
+        resources: ["pods", "services"]
+        verbs: ["get", "list", "watch"]
+      - apiGroups: ["argoproj.io"]
+        resources: ["rollouts"]
+        verbs: ["get", "list", "watch"]
+
+# Build pods run branch code: DNS and outbound HTTPS only. No inbound traffic, no cluster
+# Services, no instance metadata. Nothing in the cluster listens on 443 inside the VPC.
+restrictedEgress:
+  - namespace: ci
+    name: ci-restricted
+    kubernetesApi: true
+  - namespace: ci-terraform
+    name: ci-terraform-restricted
+    kubernetesApi: false
+  - namespace: ci-release
+    name: ci-release-restricted
+    kubernetesApi: true

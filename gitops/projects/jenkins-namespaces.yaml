@@ -1,0 +1,36 @@
+# The Jenkins build namespaces: access objects only, no workloads.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: jenkins-namespaces
+  namespace: argocd
+spec:
+  description: Namespaces where Jenkins runs build pods, and what those pods may do
+  sourceRepos:
+    - https://gitlab.amonsul.org/mark.etlis/weather-app-deploy.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: ci
+    - server: https://kubernetes.default.svc
+      namespace: ci-terraform
+    - server: https://kubernetes.default.svc
+      namespace: ci-release
+    # Read grants for the release pipeline.
+    - server: https://kubernetes.default.svc
+      namespace: argocd
+    - server: https://kubernetes.default.svc
+      namespace: weather-app
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+  namespaceResourceWhitelist:
+    - group: ""
+      kind: ServiceAccount
+    - group: ""
+      kind: Secret
+    - group: rbac.authorization.k8s.io
+      kind: Role
+    - group: rbac.authorization.k8s.io
+      kind: RoleBinding
+    - group: networking.k8s.io
+      kind: NetworkPolicy

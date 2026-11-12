@@ -1,0 +1,13 @@
+# Argo CD's built-in project, locked: every Application names its own project, and one that does not
+# can deploy nothing.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: default
+  namespace: argocd
+spec:
+  description: Unused; allows nothing
+  sourceRepos: []
+  destinations: []
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist: []

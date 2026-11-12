@@ -1,0 +1,10 @@
+apiVersion: v2
+name: weather-app
+description: Blue-green deployment through Argo Rollouts for the Amonsul Weather App
+type: application
+version: 2.6.0
+appVersion: "1.0.0"
+dependencies:
+  - name: amonsul-lib
+    version: 0.3.0
+    repository: file://../amonsul-lib

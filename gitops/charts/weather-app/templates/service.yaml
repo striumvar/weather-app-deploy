@@ -1,0 +1,33 @@
+# weather-app carries the traffic (the HTTPRoute); weather-app-preview reaches the new pods during a release.
+# The Rollout controller adds rollouts-pod-template-hash to both selectors.
+apiVersion: v1
+kind: Service
+metadata:
+  name: weather-app
+  labels:
+    {{- include "amonsul.labels" . | nindent 4 }}
+    app: weather-app
+spec:
+  type: {{ .Values.service.type }}
+  selector:
+    app: weather-app
+  ports:
+    - name: http
+      port: {{ .Values.service.port }}
+      targetPort: {{ .Values.service.targetPort }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: weather-app-preview
+  labels:
+    {{- include "amonsul.labels" . | nindent 4 }}
+    app: weather-app
+spec:
+  type: ClusterIP
+  selector:
+    app: weather-app
+  ports:
+    - name: http
+      port: {{ .Values.service.port }}
+      targetPort: {{ .Values.service.targetPort }}

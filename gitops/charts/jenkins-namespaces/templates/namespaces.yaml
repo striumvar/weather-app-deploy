@@ -1,0 +1,4 @@
+{{- range .Values.namespaces }}
+---
+{{ include "amonsul.namespace" (dict "root" $ "name" .name "labels" .labels) }}
+{{- end }}

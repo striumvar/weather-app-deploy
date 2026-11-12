@@ -1,0 +1,226 @@
+// Release pipeline: tags the tested candidate image production-v<version>, signs it and deploys it
+// through Argo CD (values-production.yaml). Job release/weather-app-release (definition always from
+// production), started by weather-app-pipeline. Runs in ci-release with the release AWS role: the only
+// identity that can sign images and the only job that holds the GitLab push credential.
+def sendSlack(String color, String text) {
+    try {
+        slackSend(channel: '#devops-alerts', color: color, message: text, tokenCredentialId: 'slack-token')
+    } catch (Exception error) {
+        echo "Slack notification could not be sent: ${error.message}"
+    }
+}
+
+pipeline {
+    agent {
+        kubernetes {
+            cloud 'eks-release'
+            namespace 'ci-release'
+            defaultContainer 'tools'
+            yaml '''
+apiVersion: v1
+kind: Pod
+spec:
+  serviceAccountName: release-runner
+  nodeSelector:
+    role: jenkins-agent
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: jnlp
+      image: jenkins/inbound-agent:3355.v388858a_47b_33-3-jdk21@sha256:808b6089af2afcc179922cb2072b532f63ce46e050b285c94655d9522045dbce
+      resources:
+        requests:
+          cpu: 100m
+          memory: 256Mi
+        limits:
+          cpu: 500m
+          memory: 512Mi
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+      volumeMounts:
+        - name: workspace
+          mountPath: /home/jenkins/agent
+    - name: tools
+      image: 235527546068.dkr.ecr.us-east-1.amazonaws.com/amonsul-eks-jenkins:tools-v3@sha256:46061ad74beca30e908f89b72e35ffc78c21c39e9deb467e276f8d26e2909859
+      command: ["cat"]
+      tty: true
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+      env:
+        - name: AWS_REGION
+          value: us-east-1
+        - name: AWS_DEFAULT_REGION
+          value: us-east-1
+        # skopeo keeps its registry login in /run/containers/<uid> by default, which only root may
+        # create; this pod runs as uid 1000.
+        - name: REGISTRY_AUTH_FILE
+          value: /tmp/containers/auth.json
+      resources:
+        requests:
+          cpu: 200m
+          memory: 512Mi
+        limits:
+          cpu: "1"
+          memory: 2Gi
+      volumeMounts:
+        - name: workspace
+          mountPath: /home/jenkins/agent
+  volumes:
+    - name: workspace
+      emptyDir: {}
+'''
+        }
+    }
+
+    parameters {
+        choice(name: 'ENVIRONMENT', choices: ['production'], description: 'Where to release')
+        string(name: 'SOURCE_REVISION', defaultValue: '', description: 'Commit of the release (on the environment branch)')
+        string(name: 'IMAGE_DIGEST', defaultValue: '', description: 'Digest of the tested candidate image (sha256:...)')
+    }
+
+    options {
+        disableConcurrentBuilds()
+        timeout(time: 45, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '30'))
+        timestamps()
+    }
+
+    environment {
+        AWS_REGION = 'us-east-1'
+        ECR_REPO = '235527546068.dkr.ecr.us-east-1.amazonaws.com/amonsul-eks-weather-app'
+        IMAGE_SIGNING_KEY = 'awskms:///alias/amonsul-eks-image-signing'
+        RELEASE_BRANCH = 'production'
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                checkout scm
+                script {
+                    currentBuild.displayName = "#${env.BUILD_NUMBER} ${params.ENVIRONMENT} ${params.SOURCE_REVISION.take(12)}"
+                }
+            }
+        }
+
+        // The parameters come from another job: trust nothing about them that can be checked here.
+        stage('Verify Release Input') {
+            steps {
+                script {
+                    env.IMAGE_TAG = sh(returnStdout: true, script: '''
+                        set -eu
+                        case "$SOURCE_REVISION" in
+                          *[!0-9a-f]*|"") echo "ERROR: SOURCE_REVISION is not a commit id" >&2; exit 1 ;;
+                        esac
+                        case "$IMAGE_DIGEST" in
+                          sha256:*) ;;
+                          *) echo "ERROR: IMAGE_DIGEST is not a sha256 digest" >&2; exit 1 ;;
+                        esac
+                        case "$ENVIRONMENT" in
+                          production) tag_prefix=production-v ;;
+                          *) echo "ERROR: unknown ENVIRONMENT $ENVIRONMENT" >&2; exit 1 ;;
+                        esac
+                        # Checkout fetched every branch with the checkout credential; a git fetch here
+                        # would have none.
+                        git cat-file -e "$SOURCE_REVISION^{commit}"
+                        git merge-base --is-ancestor "$SOURCE_REVISION" "refs/remotes/origin/$ENVIRONMENT" || {
+                          echo "ERROR: $SOURCE_REVISION is not on $ENVIRONMENT" >&2
+                          exit 1
+                        }
+                        version=$(git show "$SOURCE_REVISION:VERSION" | tr -d '[:space:]')
+                        printf '%s' "$version" | grep -Eq '^[0-9]+([.][0-9]+){1,2}$' || {
+                          echo "ERROR: VERSION at $SOURCE_REVISION is not a version: $version" >&2
+                          exit 1
+                        }
+                        aws ecr get-login-password --region "$AWS_REGION" |
+                          skopeo login --username AWS --password-stdin "${ECR_REPO%%/*}" >/dev/null
+                        built_from=$(skopeo inspect --config "docker://$ECR_REPO@$IMAGE_DIGEST" |
+                          jq -r '.config.Labels["org.opencontainers.image.revision"] // ""')
+                        # A release image is always built from its own commit.
+                        [ "$built_from" = "$SOURCE_REVISION" ] || {
+                          echo "ERROR: $IMAGE_DIGEST was built from '$built_from', not $SOURCE_REVISION" >&2
+                          exit 1
+                        }
+                        printf '%s%s' "$tag_prefix" "$version"
+                    ''').trim()
+                    echo "Releasing ${env.ECR_REPO}@${params.IMAGE_DIGEST} as ${env.IMAGE_TAG}"
+                }
+            }
+        }
+
+        stage('Tag') {
+            steps {
+                sh '''
+                    set -eu
+                    repository_name="${ECR_REPO##*/}"
+                    existing=$(aws ecr describe-images --region "$AWS_REGION" --repository-name "$repository_name" \
+                      --image-ids "imageTag=$IMAGE_TAG" --query 'imageDetails[0].imageDigest' --output text 2>/dev/null || true)
+                    if [ "$existing" = "$IMAGE_DIGEST" ]; then
+                      echo "$IMAGE_TAG already points at $IMAGE_DIGEST"
+                      exit 0
+                    fi
+                    case "$existing" in
+                      sha256:*) echo "ERROR: $IMAGE_TAG already belongs to $existing; bump VERSION" >&2; exit 1 ;;
+                    esac
+                    image=$(aws ecr batch-get-image --region "$AWS_REGION" --repository-name "$repository_name" \
+                      --image-ids "imageDigest=$IMAGE_DIGEST" --output json)
+                    aws ecr put-image --region "$AWS_REGION" --repository-name "$repository_name" \
+                      --image-tag "$IMAGE_TAG" \
+                      --image-manifest "$(printf '%s' "$image" | jq -r '.images[0].imageManifest')" \
+                      --image-manifest-media-type "$(printf '%s' "$image" | jq -r '.images[0].imageManifestMediaType')" >/dev/null
+                    echo "Tagged $IMAGE_DIGEST as $IMAGE_TAG"
+                '''
+            }
+        }
+
+        // Kyverno admits only images signed with this key in weather-app.
+        stage('Sign Image') {
+            steps {
+                sh '''
+                    set -eu
+                    aws ecr get-login-password --region "$AWS_REGION" |
+                      cosign login --username AWS --password-stdin "${ECR_REPO%%/*}"
+                    image_ref="$ECR_REPO@$IMAGE_DIGEST"
+                    if cosign verify --key "$IMAGE_SIGNING_KEY" "$image_ref" >/dev/null 2>&1; then
+                      echo "Already signed with the image signing key: $image_ref"
+                    else
+                      # The signature also goes to the public Rekor log; Kyverno checks the entry there.
+                      cosign sign --yes --tlog-upload=true --key "$IMAGE_SIGNING_KEY" "$image_ref"
+                      cosign verify --key "$IMAGE_SIGNING_KEY" "$image_ref" >/dev/null
+                      echo "Signed $image_ref"
+                    fi
+                '''
+            }
+        }
+
+        // Never at the same time as a terraform/permanent apply: lock "platform" for the push, the wait
+        // for Argo CD and any rollback.
+        stage('Promote with Argo CD') {
+            options { lock('platform') }
+            steps {
+                withCredentials([string(credentialsId: 'gitlab-push-token', variable: 'GITLAB_TOKEN')]) {
+                    withEnv(['GITLAB_USERNAME=oauth2']) {
+                        sh './jenkins/scripts/publish-gitops.sh "$ENVIRONMENT" "$IMAGE_TAG"'
+                    }
+                }
+            }
+        }
+    }
+
+    post {
+        success {
+            sendSlack('good', "${env.JOB_NAME} #${env.BUILD_NUMBER} deployed ${env.IMAGE_TAG} to ${params.ENVIRONMENT} through Argo CD")
+        }
+        failure {
+            sendSlack('danger', "${env.JOB_NAME} #${env.BUILD_NUMBER} (${params.ENVIRONMENT}) failed: ${env.BUILD_URL}")
+        }
+    }
+}

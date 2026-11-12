@@ -1,0 +1,25 @@
+backgroundController:
+  enabled: false
+
+cleanupController:
+  enabled: false
+
+reportsController:
+  enabled: false
+
+admissionController:
+  replicas: 1
+
+  # IRSA role and region: gitops/values/generated/kyverno.yaml.
+  rbac:
+    serviceAccount:
+      name: kyverno-admission-controller
+
+  nodeSelector:
+    role: weather-app
+
+  tolerations:
+    - key: pool
+      operator: Equal
+      value: production
+      effect: NoSchedule

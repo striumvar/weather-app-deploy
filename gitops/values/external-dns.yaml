@@ -1,0 +1,31 @@
+provider:
+  name: aws
+# external-dns owns the weather records it created (TXT owner below): it creates, updates and deletes them.
+policy: sync
+registry: txt
+# Ownership TXT records as extdns-<type>.<name>, inside the zone also for the apex. Without a prefix
+# external-dns names them <type>-<name>: for amonsul.org that is cname-amonsul.org, outside the zone,
+# so it never owned the apex and could not move it to a new load balancer (external-dns
+# docs/registry/txt.md: a prefix with %{record_type} that ends in a period).
+txtPrefix: "extdns-%{record_type}."
+# TXT owner, domain and IRSA role: gitops/values/generated/external-dns.yaml.
+extraArgs:
+  aws-zone-type: public
+# The HTTPRoutes on the Weather Gateway (H3).
+sources:
+  - gateway-httproute
+serviceAccount:
+  create: true
+  name: external-dns
+nodeSelector:
+  role: weather-app
+tolerations:
+  - key: pool
+    operator: Equal
+    value: production
+    effect: NoSchedule
+# Requests (requested nothing before); requests only.
+resources:
+  requests:
+    cpu: 25m
+    memory: 64Mi

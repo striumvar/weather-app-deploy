@@ -1,0 +1,70 @@
+# Images by digest (the tag is for people).
+name: monitoring
+services:
+  mimir:
+    image: grafana/mimir:3.2.3@sha256:0ed56db7d7713707eff00224ddd4c3096afa6cf1cbe43a6f9391c537f1416099
+    container_name: mimir
+    restart: unless-stopped
+    user: "10001:10001"
+    command: ["-config.file=/etc/mimir/mimir.yaml", "-config.expand-env=true"]
+    environment:
+      AWS_REGION: ${AWS_REGION:?}
+      MIMIR_BUCKET: ${MIMIR_BUCKET:?}
+    ports:
+      - "9009:9009"
+    volumes:
+      - ./mimir.yaml:/etc/mimir/mimir.yaml:ro
+      - /srv/monitoring/data/mimir:/data
+
+  loki:
+    image: grafana/loki:3.7.9@sha256:0db216b630ae1f348a1584c67f3cead8b4c1fc839169a39501db664744158e28
+    container_name: loki
+    restart: unless-stopped
+    user: "10001:10001"
+    command: ["-config.file=/etc/loki/loki.yaml", "-config.expand-env=true"]
+    environment:
+      AWS_REGION: ${AWS_REGION:?}
+      LOKI_BUCKET: ${LOKI_BUCKET:?}
+    ports:
+      - "3100:3100"
+    volumes:
+      - ./loki.yaml:/etc/loki/loki.yaml:ro
+      - /srv/monitoring/data/loki:/loki
+
+  grafana:
+    image: grafana/grafana:13.1.0@sha256:121a7a9ece6dc10b969f1f96eed64b4f07dfac0d0b8abc070f7cb83bbde86f63
+    container_name: grafana
+    restart: unless-stopped
+    user: "472:472"
+    depends_on:
+      - mimir
+      - loki
+    environment:
+      GF_SERVER_ROOT_URL: https://grafana.${DOMAIN:?}
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_SMTP_ENABLED: "true"
+      GF_SMTP_HOST: smtp.gmail.com:587
+      GF_SMTP_USER: marik802@gmail.com
+      GF_SMTP_PASSWORD__FILE: /run/secrets/smtp_password
+      GF_SMTP_FROM_ADDRESS: marik802@gmail.com
+      GF_SMTP_FROM_NAME: Grafana amonsul
+    env_file:
+      - /srv/monitoring/grafana-secrets.env
+    ports:
+      - "3000:3000"
+    secrets:
+      - grafana_admin_password
+      - smtp_password
+    volumes:
+    - ./datasources.yaml:/etc/grafana/provisioning/datasources/datasources.yaml:ro
+    - ./dashboards.yaml:/etc/grafana/provisioning/dashboards/dashboards.yaml:ro
+    - ./dashboards:/etc/grafana/dashboards:ro
+    - ./alerting:/etc/grafana/provisioning/alerting:ro
+    - /srv/monitoring/data/grafana:/var/lib/grafana
+
+secrets:
+  grafana_admin_password:
+    file: /srv/monitoring/grafana-admin-password
+  smtp_password:
+    file: /srv/monitoring/smtp-password

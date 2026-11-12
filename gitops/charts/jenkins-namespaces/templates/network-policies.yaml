@@ -1,0 +1,29 @@
+{{- $eks := .Values.global.eks }}
+{{- range .Values.restrictedEgress }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .name }}
+  namespace: {{ .namespace }}
+  annotations:
+    {{- include "amonsul.keep" $ | nindent 4 }}
+  labels:
+    {{- include "amonsul.labels" $ | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+  egress:
+    {{- include "amonsul.netpol.egressDns" (printf "%s/32" $eks.dnsServiceIp) | nindent 4 }}
+    {{- include "amonsul.netpol.egressHttpsExternal" (list $eks.serviceCidr) | nindent 4 }}
+    {{- if .kubernetesApi }}
+    - to:
+        - ipBlock:
+            cidr: {{ printf "%s/32" $eks.apiServiceIp | quote }}
+      ports:
+        - protocol: TCP
+          port: 443
+    {{- end }}
+{{- end }}

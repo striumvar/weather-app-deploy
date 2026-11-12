@@ -1,0 +1,29 @@
+# The app Jenkins releases (it writes values-production.yaml): its namespace and kinds only.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: weather-app
+  namespace: argocd
+spec:
+  description: The Weather App, blue-green through Argo Rollouts
+  sourceRepos:
+    - https://gitlab.amonsul.org/mark.etlis/weather-app-deploy.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: weather-app
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist:
+    - group: argoproj.io
+      kind: Rollout
+    - group: argoproj.io
+      kind: AnalysisTemplate
+    - group: autoscaling
+      kind: HorizontalPodAutoscaler
+    - group: ""
+      kind: Service
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+    - group: gateway.k8s.aws
+      kind: ListenerRuleConfiguration
+    - group: networking.k8s.io
+      kind: NetworkPolicy

@@ -1,0 +1,106 @@
+# Cluster name and the monitoring host's address: gitops/values/generated/k8s-monitoring.yaml.
+
+destinations:
+  mimir:
+    type: prometheus
+  loki:
+    type: loki
+
+# What to collect, and which collector does it (collectors: below).
+annotationAutodiscovery:
+  enabled: true
+  collector: alloy-metrics
+  namespaces: [weather-app, environments-system]
+  annotations:
+    scrape: prometheus.io/scrape
+    metricsPath: prometheus.io/path
+    metricsPortNumber: prometheus.io/port
+  services:
+    enabled: false
+  pods:
+    labels:
+      release: release
+
+clusterMetrics:
+  enabled: true
+  collector: alloy-metrics
+
+hostMetrics:
+  enabled: true
+  collector: alloy-metrics
+  linuxHosts:
+    enabled: true
+
+integrations:
+  collector: alloy-metrics
+  istio:
+    instances:
+      - name: istio
+        sidecarMetrics:
+          enabled: false
+        istiodMetrics:
+          enabled: true
+
+clusterEvents:
+  enabled: true
+  collector: alloy-singleton
+
+podLogsViaLoki:
+  enabled: true
+  collector: alloy-logs
+
+# The Alloy instances. Placement follows the other add-ons: on the production pool (the weather nodes,
+# taint pool=production, decision 59), except the log collector, which must run on every node.
+collectors:
+  alloy-metrics:
+    presets: [statefulset]
+    controller:
+      replicas: 1
+      nodeSelector:
+        role: weather-app
+      tolerations:
+        - key: pool
+          operator: Equal
+          value: production
+          effect: NoSchedule
+  alloy-logs:
+    presets: [filesystem-log-reader, daemonset]
+    controller:
+      tolerations:
+        - operator: Exists
+  alloy-singleton:
+    presets: [singleton]
+    controller:
+      nodeSelector:
+        role: weather-app
+      tolerations:
+        - key: pool
+          operator: Equal
+          value: production
+          effect: NoSchedule
+
+# Exporters the chart deploys for clusterMetrics and hostMetrics.
+telemetryServices:
+  kube-state-metrics:
+    deploy: true
+    nodeSelector:
+      role: weather-app
+    tolerations:
+      - key: pool
+        operator: Equal
+        value: production
+        effect: NoSchedule
+  node-exporter:
+    deploy: true
+    tolerations:
+      - operator: Exists
+
+# The operator that creates the Alloy instances above.
+alloy-operator:
+  nodeSelector:
+    role: weather-app
+  tolerations:
+    - key: pool
+      operator: Equal
+      value: production
+      effect: NoSchedule

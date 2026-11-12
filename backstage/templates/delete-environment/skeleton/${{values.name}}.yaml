@@ -1,0 +1,2 @@
+# Placeholder: gitlab:repo:push deletes the file of this name.
+name: ${{ values.name }}

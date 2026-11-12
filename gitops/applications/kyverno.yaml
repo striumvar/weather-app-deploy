@@ -1,0 +1,49 @@
+# Before weather-app (wave 1): its pods must be admitted by a running Kyverno. Its own Application, not
+# the cluster-addons ApplicationSet: generated Applications get no sync wave (decision 54). Also syncs
+# the build-pod policy for the ci namespaces and the image signature policy for weather-app.
+# No finalizer: deleting this Application must not remove the policies with it.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: kyverno
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+    argocd.argoproj.io/compare-options: ServerSideDiff=true
+spec:
+  project: cluster-addons
+  sources:
+    - repoURL: https://kyverno.github.io/kyverno/
+      chart: kyverno
+      targetRevision: 3.8.2
+      helm:
+        releaseName: kyverno
+        valueFiles:
+          - $values/gitops/values/kyverno.yaml
+          # Role and region, generated from the Terraform outputs (scripts/render-infra-values.py).
+          - $values/gitops/values/generated/kyverno.yaml
+    - repoURL: https://gitlab.amonsul.org/mark.etlis/weather-app-deploy.git
+      targetRevision: production
+      ref: values
+    - repoURL: https://gitlab.amonsul.org/mark.etlis/weather-app-deploy.git
+      targetRevision: production
+      path: gitops/manifests
+      directory:
+        # kyverno-ci-policies.yaml and the generated kyverno-image-policies.yaml.
+        include: kyverno-*-policies.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: kyverno
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 10
+      backoff:
+        duration: 15s
+        factor: 2
+        maxDuration: 5m
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true

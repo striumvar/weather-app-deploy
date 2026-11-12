@@ -1,0 +1,48 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: weather-app
+  namespace: argocd
+  annotations:
+    # After istio-mesh (wave 0), which creates the weather-app namespace.
+    argocd.argoproj.io/sync-wave: "1"
+    argocd.argoproj.io/compare-options: ServerSideDiff=true
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: weather-app
+  source:
+    repoURL: https://gitlab.amonsul.org/mark.etlis/weather-app-deploy.git
+    targetRevision: production
+    path: gitops/charts/weather-app
+    helm:
+      valueFiles:
+        - ../../values/permanent.yaml
+        - ../../values/eks.yaml
+        - values-production.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: weather-app
+  # The Rollout controller adds its ReplicaSet hash to the Service selectors and marks the Services.
+  # RespectIgnoreDifferences keeps that hash when a sync applies the Services: the selector is an
+  # atomic map, so applying it without the hash removes it and the controller sees a first deploy.
+  ignoreDifferences:
+    - group: ""
+      kind: Service
+      jqPathExpressions:
+        - .spec.selector["rollouts-pod-template-hash"]
+        - .metadata.annotations["argo-rollouts.argoproj.io/managed-by-rollouts"]
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 10
+      backoff:
+        duration: 15s
+        factor: 2
+        maxDuration: 5m
+    syncOptions:
+      - ServerSideApply=true
+      - RespectIgnoreDifferences=true
+  revisionHistoryLimit: 5

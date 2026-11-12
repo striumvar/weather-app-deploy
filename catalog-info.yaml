@@ -1,0 +1,80 @@
+# The developer portal's catalog entries for this repository (GitLab discovery reads this file on the
+# default branch): the team, the system, the Weather App and the environments, and the templates.
+apiVersion: backstage.io/v1alpha1
+kind: Group
+metadata:
+  name: platform
+  description: Runs the Amonsul platform
+spec:
+  type: team
+  children: []
+  members: [mark.etlis]
+---
+apiVersion: backstage.io/v1alpha1
+kind: User
+metadata:
+  name: mark.etlis
+spec:
+  memberOf: [platform]
+---
+apiVersion: backstage.io/v1alpha1
+kind: System
+metadata:
+  name: amonsul
+  description: The Weather App and the platform it runs on (EKS, GitLab, Jenkins, Argo CD, Vault, Grafana)
+spec:
+  owner: group:platform
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: weather-app
+  description: Weather forecast web app (Flask), released blue-green by Argo Rollouts
+  annotations:
+    backstage.io/source-location: url:https://gitlab.amonsul.org/mark.etlis/weather-app-deploy/-/tree/production/
+    gitlab.com/project-slug: mark.etlis/weather-app-deploy
+    # Kubernetes tab: the Rollout and pods in weather-app and every env-<name>.
+    backstage.io/kubernetes-label-selector: app=weather-app
+  tags: [python, flask]
+  links:
+    - url: https://amonsul.org
+      title: Production
+    - url: https://grafana.amonsul.org/d/weather-app?var-namespace=weather-app
+      title: Grafana - production
+    - url: https://grafana.amonsul.org/d/environments
+      title: Grafana - environments
+    - url: https://jenkins.amonsul.org/job/weather-app-pipeline/
+      title: Jenkins - pipeline
+    - url: https://jenkins.amonsul.org/job/release/job/weather-app-release/
+      title: Jenkins - releases
+spec:
+  type: service
+  lifecycle: production
+  owner: group:platform
+  system: amonsul
+---
+apiVersion: backstage.io/v1alpha1
+kind: Resource
+metadata:
+  name: environments
+  description: On-demand environments, one file each (https://env-<name>.amonsul.org); create and delete them with the templates
+  links:
+    - url: https://gitlab.amonsul.org/mark.etlis/environments/-/tree/main/environments
+      title: Environment files
+    - url: https://grafana.amonsul.org/d/environments
+      title: Grafana - environment status
+spec:
+  type: gitops-repository
+  owner: group:platform
+  system: amonsul
+---
+apiVersion: backstage.io/v1alpha1
+kind: Location
+metadata:
+  name: amonsul-templates
+  description: Software templates of the developer portal
+spec:
+  targets:
+    - ./backstage/templates/new-environment/template.yaml
+    - ./backstage/templates/delete-environment/template.yaml
+    - ./backstage/templates/new-service/template.yaml

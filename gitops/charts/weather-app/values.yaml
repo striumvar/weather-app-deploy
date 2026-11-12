@@ -1,0 +1,107 @@
+# Account, region, domain and network ranges: gitops/values/permanent.yaml and eks.yaml.
+image:
+  name: amonsul-eks-weather-app
+  # Production sets the tag in values-production.yaml (written by Jenkins).
+  tag: "production-v5.0.0"
+  pullPolicy: IfNotPresent
+
+# Pods per revision, spread over the two weather nodes. With autoscaling on, the HPA sets the
+# count between minReplicas and maxReplicas and this value is not used.
+replicas: 4
+
+autoscaling:
+  enabled: true
+  minReplicas: 4
+  maxReplicas: 8
+  # Of the CPU request (resources.requests.cpu).
+  targetCPUUtilizationPercentage: 70
+
+# Production pool (decision 59): the weather nodes (label role=weather-app, taint pool=production),
+# shared with the cluster add-ons only.
+nodeSelector:
+  role: weather-app
+tolerations:
+  - key: pool
+    operator: Equal
+    value: production
+    effect: NoSchedule
+
+# On-demand environments only (values-environment.yaml): a quota by size for the env-<name> namespace.
+environment:
+  enabled: false
+  name: ""
+  size: small
+
+rollout:
+  # The previous pods stay up this long after a switch: longer than the public smoke check
+  # (up to 600s), and the window in which a revert switches back without starting pods.
+  scaleDownDelaySeconds: 1800
+  revisionHistoryLimit: 3
+
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 5000
+
+# Public entry: an HTTPRoute on the Weather Gateway (H3).
+gateway:
+  name: weather
+  namespace: weather-gateway
+
+# Hosts of the HTTPRoute: these prefixes on global.permanent.domain.
+ingress:
+  hostPrefixes:
+    - ""
+    - www.
+
+# Kyverno admits only images signed by the release pipeline: the cluster-scoped ImageValidatingPolicy
+# in gitops/manifests/kyverno-image-policies.yaml (generated), synced by the kyverno Application.
+
+delivery:
+  smokeImage: curlimages/curl:8.12.1@sha256:94e9e444bcba979c2ea12e27ae39bee4cd10bc7041a472c4727a558e213744e6
+  nodeSelector:
+    role: jenkins-agent
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+startupProbe:
+  httpGet:
+    path: /healthz
+    port: http
+  periodSeconds: 5
+  failureThreshold: 30
+
+readinessProbe:
+  httpGet:
+    path: /readyz
+    port: http
+  periodSeconds: 5
+  failureThreshold: 3
+
+livenessProbe:
+  httpGet:
+    path: /healthz
+    port: http
+  periodSeconds: 10
+  failureThreshold: 3

@@ -1,0 +1,37 @@
+# Mesh membership and policy (needs the Istio CRDs). Wave 0: runs only after ztunnel (wave -1) is healthy.
+# The argocd label must not come earlier: istio-cni would enrol the running Argo CD pods with no ztunnel
+# to hand them to, their probes fail, and Argo CD can never deploy ztunnel (deadlock).
+# argocd-allow-mesh.yaml (same Application, wave -1) lets mesh traffic through first. The weather-app
+# namespace is created here too: its own AppProject allows no cluster-scoped kinds.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: argocd
+  labels:
+    istio.io/dataplane-mode: ambient
+  annotations:
+    argocd.argoproj.io/sync-options: Delete=false,Prune=false
+---
+# Argo CD components only talk to each other, to the API server and out to GitLab:
+# no plaintext peer is allowed in.
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: default
+  namespace: argocd
+spec:
+  mtls:
+    mode: STRICT
+---
+# weather-app pods join the mesh (PERMISSIVE: the ALB and Alloy are outside it). The weather-app
+# Application syncs at wave 1, after this namespace exists.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: weather-app
+  labels:
+    istio.io/dataplane-mode: ambient
+    # Routes allowed on the Weather Gateway's https listener (gitops/manifests/weather-gateway.yaml).
+    amonsul.org/weather-gateway: allowed
+  annotations:
+    argocd.argoproj.io/sync-options: Delete=false,Prune=false

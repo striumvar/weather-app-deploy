@@ -1,0 +1,38 @@
+# Seeded by bootstrap, owned by Argo CD itself afterwards.
+# No finalizer: deleting this Application must never delete Argo CD.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: argocd
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-5"
+    argocd.argoproj.io/compare-options: ServerSideDiff=true
+spec:
+  project: argocd-control
+  sources:
+    - repoURL: https://argoproj.github.io/argo-helm
+      chart: argo-cd
+      targetRevision: 10.1.3
+      helm:
+        releaseName: argocd
+        valueFiles:
+          - $values/gitops/values/argocd.yaml
+    - repoURL: https://gitlab.amonsul.org/mark.etlis/weather-app-deploy.git
+      targetRevision: production
+      ref: values
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 10
+      backoff:
+        duration: 15s
+        factor: 2
+        maxDuration: 5m
+    syncOptions:
+      - ServerSideApply=true

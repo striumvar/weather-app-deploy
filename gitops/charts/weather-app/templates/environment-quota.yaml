@@ -1,0 +1,35 @@
+{{- if .Values.environment.enabled }}
+{{- $sizes := dict
+      "small"  (dict "cpu" "500m" "memory" "1Gi" "pods" "10")
+      "medium" (dict "cpu" "1" "memory" "2Gi" "pods" "20") }}
+{{- $size := required "environment.size must be small or medium" (get $sizes .Values.environment.size) }}
+# The environment's share of the non-production pool: the app (blue and green during a deploy) and its
+# smoke-check pods. Every pod must request resources; the LimitRange gives defaults to those that do not.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: environment
+  labels:
+    {{- include "amonsul.labels" . | nindent 4 }}
+spec:
+  hard:
+    requests.cpu: {{ $size.cpu | quote }}
+    requests.memory: {{ $size.memory | quote }}
+    pods: {{ $size.pods | quote }}
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: environment
+  labels:
+    {{- include "amonsul.labels" . | nindent 4 }}
+spec:
+  limits:
+    - type: Container
+      defaultRequest:
+        cpu: 50m
+        memory: 64Mi
+      default:
+        cpu: 500m
+        memory: 256Mi
+{{- end }}

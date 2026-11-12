@@ -1,0 +1,38 @@
+apiVersion: scaffolder.backstage.io/v1beta3
+kind: Template
+metadata:
+  name: delete-environment
+  title: Delete environment
+  description: Removes an environment now instead of at its expiry date (its file in the environments repository).
+  tags: [environment]
+spec:
+  owner: group:platform
+  type: environment
+  parameters:
+    - title: Environment
+      required: [name]
+      properties:
+        name:
+          title: Name
+          type: string
+          description: The name only (demo for env-demo.amonsul.org).
+          pattern: '^[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?$'
+  steps:
+    - id: render
+      name: Name the file to delete
+      action: fetch:template
+      input:
+        url: ./skeleton
+        targetPath: environments
+        values:
+          name: ${{ parameters.name }}
+    - id: push
+      name: Delete it from the environments repository
+      action: gitlab:repo:push
+      input:
+        repoUrl: gitlab.amonsul.org?owner=mark.etlis&repo=environments
+        branchName: main
+        commitMessage: Delete environment ${{ parameters.name }}
+        sourcePath: environments
+        targetPath: environments
+        commitAction: delete

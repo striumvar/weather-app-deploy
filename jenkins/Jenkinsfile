@@ -1,0 +1,553 @@
+// The smoke test pod: the candidate image as an ordinary unprivileged container, the Open-Meteo stub
+// and the browser next to it. Containers in a pod share localhost, so nothing leaves the pod.
+def smokePodYaml(String imageRef) {
+    return """
+apiVersion: v1
+kind: Pod
+spec:
+  serviceAccountName: jenkins-agent
+  nodeSelector:
+    role: jenkins-agent
+  # Meets Pod Security restricted. Starts while the build pod is still running, on the same node.
+  securityContext:
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: jnlp
+      image: jenkins/inbound-agent:3355.v388858a_47b_33-3-jdk21@sha256:808b6089af2afcc179922cb2072b532f63ce46e050b285c94655d9522045dbce
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        allowPrivilegeEscalation: false
+        capabilities: {drop: ["ALL"]}
+      resources:
+        requests: {cpu: 50m, memory: 256Mi}
+        limits: {cpu: 500m, memory: 512Mi}
+    - name: app
+      image: ${imageRef}
+      env:
+        - name: OPEN_METEO_GEOCODING_URL
+          value: http://127.0.0.1:8099/v1/search
+        - name: OPEN_METEO_FORECAST_URL
+          value: http://127.0.0.1:8099/v1/forecast
+      securityContext:
+        runAsNonRoot: true
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: ["ALL"]}
+      resources:
+        requests: {cpu: 50m, memory: 128Mi}
+        limits: {cpu: 500m, memory: 512Mi}
+      volumeMounts:
+        - {name: app-tmp, mountPath: /tmp}
+    - name: tools
+      image: 235527546068.dkr.ecr.us-east-1.amazonaws.com/amonsul-eks-jenkins:tools-v3@sha256:46061ad74beca30e908f89b72e35ffc78c21c39e9deb467e276f8d26e2909859
+      command: ["cat"]
+      tty: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        allowPrivilegeEscalation: false
+        capabilities: {drop: ["ALL"]}
+      resources:
+        requests: {cpu: 150m, memory: 1Gi}
+        limits: {cpu: "2", memory: 3Gi}
+  volumes:
+    - name: app-tmp
+      emptyDir: {}
+"""
+}
+
+def sendSlack(String color, String text) {
+    try {
+        slackSend(
+            channel: env.SLACK_CHANNEL,
+            color: color,
+            message: text,
+            tokenCredentialId: 'slack-token'
+        )
+    } catch (Exception error) {
+        echo "Slack notification could not be sent: ${error.message}"
+    }
+}
+
+pipeline {
+    agent {
+        kubernetes {
+            cloud 'eks-ci'
+            namespace 'ci'
+            defaultContainer 'tools'
+            yaml '''
+apiVersion: v1
+kind: Pod
+spec:
+  serviceAccountName: jenkins-agent
+  nodeSelector:
+    role: jenkins-agent
+  # Pod Security baseline: only kaniko runs as root, with the default capabilities.
+  securityContext:
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: jnlp
+      image: jenkins/inbound-agent:3355.v388858a_47b_33-3-jdk21@sha256:808b6089af2afcc179922cb2072b532f63ce46e050b285c94655d9522045dbce
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests:
+          cpu: 50m
+          memory: 256Mi
+        limits:
+          cpu: 500m
+          memory: 512Mi
+      volumeMounts:
+        - name: workspace
+          mountPath: /home/jenkins/agent
+    # Unprivileged: tests, scans, image tags and signatures. Nothing here runs a container.
+    - name: tools
+      image: 235527546068.dkr.ecr.us-east-1.amazonaws.com/amonsul-eks-jenkins:tools-v3@sha256:46061ad74beca30e908f89b72e35ffc78c21c39e9deb467e276f8d26e2909859
+      command: ["cat"]
+      tty: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+      env:
+        - name: AWS_REGION
+          value: us-east-1
+        - name: AWS_DEFAULT_REGION
+          value: us-east-1
+        # skopeo keeps its registry login in /run/containers/<uid> by default, which only root may
+        # create; this container runs as uid 1000.
+        - name: REGISTRY_AUTH_FILE
+          value: /tmp/containers/auth.json
+      resources:
+        requests:
+          cpu: 250m
+          memory: 1Gi
+        limits:
+          cpu: "2"
+          memory: 4Gi
+      volumeMounts:
+        - name: workspace
+          mountPath: /home/jenkins/agent
+    # Builds the app image in user space: no privileges, default capabilities (Pod Security baseline).
+    - name: kaniko
+      image: 235527546068.dkr.ecr.us-east-1.amazonaws.com/amonsul-eks-jenkins:kaniko-v1@sha256:acd8a06a3bfa49a9235336c6cff052572747998ec9c7e75f195bcd3de4d6f778
+      command: ["/busybox/cat"]
+      tty: true
+      env:
+        - name: AWS_REGION
+          value: us-east-1
+      resources:
+        requests:
+          cpu: 250m
+          memory: 1Gi
+        limits:
+          cpu: "2"
+          memory: 4Gi
+      volumeMounts:
+        - name: workspace
+          mountPath: /home/jenkins/agent
+  volumes:
+    - name: workspace
+      emptyDir: {}
+'''
+        }
+    }
+
+    options {
+        skipDefaultCheckout(true)
+        disableConcurrentBuilds()
+        timeout(time: 60, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '20'))
+        timestamps()
+    }
+
+    environment {
+        AWS_REGION = 'us-east-1'
+        ECR_REPO = '235527546068.dkr.ecr.us-east-1.amazonaws.com/amonsul-eks-weather-app'
+        SLACK_CHANNEL = '#devops-alerts'
+    }
+
+    stages {
+        stage('Checkout and Classify') {
+            steps {
+                checkout scm
+                script {
+                    // The branch this build is for. A GitLab push sets gitlabBranch, the pushed branch. The
+                    // job's gitlabSourceBranch parameter (default production, for Build Now) overrides the
+                    // GitLab plugin's variable of the same name, so on a push it reads production whatever
+                    // was pushed: it only tells the branch of a manual build.
+                    def detectedBranch = env.gitlabBranch ?: env.gitlabSourceBranch ?: env.BRANCH_NAME
+                    if (!detectedBranch && env.GIT_BRANCH) {
+                        detectedBranch = env.GIT_BRANCH.replaceFirst('^origin/', '')
+                    }
+                    if (!detectedBranch) {
+                        detectedBranch = sh(
+                            script: 'git branch --show-current',
+                            returnStdout: true
+                        ).trim()
+                    }
+                    if (!detectedBranch) {
+                        error('Unable to determine source branch')
+                    }
+                    if (!(detectedBranch ==~ /[A-Za-z0-9._\/-]+/)) {
+                        error("Unexpected branch name: ${detectedBranch}")
+                    }
+                    // checkout scm follows the same parameter, so it may hold production. Build exactly the
+                    // pushed commit (gitlabAfter), or the branch's head for a manual build.
+                    def pushed = env.gitlabAfter ?: ''
+                    def target = (pushed ==~ /[0-9a-f]{40}/ && !(pushed ==~ /0{40}/)) ?
+                        pushed : "origin/${detectedBranch}"
+                    withEnv(["CHECKOUT_TARGET=${target}"]) {
+                        sh 'git checkout -f --detach "$CHECKOUT_TARGET"'
+                    }
+                    env.SOURCE_REVISION = sh(
+                        script: 'git rev-parse HEAD',
+                        returnStdout: true
+                    ).trim()
+                    env.RELEASE_BRANCH = detectedBranch
+                    env.APP_VERSION = readFile('VERSION').trim()
+                    if (!(env.APP_VERSION ==~ /[0-9]+(\.[0-9]+){1,2}/)) {
+                        error("VERSION must contain a numeric version such as 5.0.0")
+                    }
+
+                    // Run only when the push changed something this pipeline builds or releases.
+                    // values-production.yaml is release state written by the release job, not an input.
+                    // Unknown range (manual build, new branch): run everything.
+                    def relevance = sh(
+                        script: '''
+                            set -eu
+                            before="${gitlabBefore:-}"
+                            case "$before" in
+                              ""|0000000000000000000000000000000000000000) echo unknown; exit 0 ;;
+                            esac
+                            git cat-file -e "${before}^{commit}" 2>/dev/null || { echo unknown; exit 0; }
+                            git diff --name-only "$before" HEAD |
+                              grep -E '^(app/|gitops/charts/amonsul-lib/|gitops/charts/weather-app/|gitops/values/(permanent|eks)[.]yaml$|jenkins/scripts/|jenkins/Jenkinsfile$|VERSION$)' |
+                              grep -vxE 'gitops/charts/weather-app/values-production[.]yaml' |
+                              head -n 1
+                        ''',
+                        returnStdout: true
+                    ).trim()
+                    echo "App pipeline relevance: ${relevance ?: 'no relevant change'}"
+                    env.SKIP_PIPELINE = relevance ? 'false' : 'true'
+
+                    // Every chart is checked when any chart or shared value file changed, also when
+                    // nothing is released (jenkins-namespaces, the library alone).
+                    def chartChange = sh(
+                        script: '''
+                            set -eu
+                            before="${gitlabBefore:-}"
+                            case "$before" in
+                              ""|0000000000000000000000000000000000000000) echo unknown; exit 0 ;;
+                            esac
+                            git cat-file -e "${before}^{commit}" 2>/dev/null || { echo unknown; exit 0; }
+                            git diff --name-only "$before" HEAD |
+                              grep -E '^gitops/(charts/|values/(permanent|eks)[.]yaml$)' |
+                              head -n 1
+                        ''',
+                        returnStdout: true
+                    ).trim()
+                    env.CHART_CHECKS = (relevance || chartChange) ? 'true' : 'false'
+                    echo "Chart checks: ${chartChange ?: (relevance ? 'with the release' : 'no chart change')}"
+
+                    switch (detectedBranch) {
+                        case 'production':
+                            env.RELEASE_KIND = 'production'
+                            env.IMAGE_TAG = "production-v${env.APP_VERSION}"
+                            break
+                        default:
+                            env.RELEASE_KIND = 'feature'
+                            env.IMAGE_TAG = ''
+                    }
+
+                    currentBuild.displayName =
+                        "#${env.BUILD_NUMBER} ${detectedBranch} ${env.SOURCE_REVISION.take(12)}"
+                    if (env.SKIP_PIPELINE == 'true') {
+                        currentBuild.description = env.CHART_CHECKS == 'true' ?
+                            'No app-relevant changes; chart checks only' :
+                            'No app-relevant changes in this push; pipeline skipped'
+                    }
+                }
+            }
+        }
+
+        // helm lint, helm template and kubeconform for every chart, with the Applications' value files.
+        stage('Chart Checks') {
+            when {
+                expression { env.CHART_CHECKS == 'true' }
+            }
+            steps {
+                sh './jenkins/scripts/check-charts.sh'
+            }
+        }
+
+        stage('Secret Scan') {
+            when {
+                expression { env.SKIP_PIPELINE != 'true' }
+            }
+            steps {
+                sh '''
+                    set -eu
+                    echo "Scanning Git repository for secrets..."
+                    gitleaks git --redact=100 --config .gitleaks.toml .
+                '''
+            }
+        }
+
+        stage('Dependency Scan') {
+            when {
+                expression { env.SKIP_PIPELINE != 'true' }
+            }
+            steps {
+                sh '''
+                    set -eu
+                    python3.12 -m venv .pipeline-venv
+                    . .pipeline-venv/bin/activate
+                    python -m pip install --disable-pip-version-check -r app/requirements-dev.txt
+
+                    echo "Resolving installed Python dependency versions..."
+                    rm -rf .pipeline-deps
+                    mkdir -p .pipeline-deps
+                    python -m pip freeze > .pipeline-deps/requirements.txt
+
+                    echo "Scanning direct and transitive Python dependencies for CRITICAL vulnerabilities..."
+                    trivy fs \
+                      --scanners vuln \
+                      --severity CRITICAL \
+                      --exit-code 1 \
+                      --no-progress \
+                      .pipeline-deps
+                '''
+            }
+        }
+
+        stage('Dockerfile Security Scan') {
+            when {
+                expression { env.SKIP_PIPELINE != 'true' }
+            }
+            steps {
+                sh '''
+                    set -eu
+                    echo "Scanning Dockerfile for HIGH and CRITICAL security misconfigurations..."
+                    trivy config \
+                      --severity HIGH,CRITICAL \
+                      --exit-code 1 \
+                      app/Dockerfile
+                '''
+            }
+        }
+
+        stage('Test') {
+            when {
+                expression { env.SKIP_PIPELINE != 'true' }
+            }
+            steps {
+                sh '''
+                    set -eu
+                    . .pipeline-venv/bin/activate
+                    # The GitOps push paths a normal release never takes (rebase conflict, rollback).
+                    python -m pytest -q jenkins/scripts/tests
+                    cd app
+                    python -m pytest -q tests \
+                      --ignore=tests/selenium_location_test.py
+                    python -m pylint --fail-under=5 \
+                      app.py app_event_logging.py app_metrics.py weather_errors.py weather_service.py
+                '''
+            }
+        }
+
+        stage('Static Code Analysis') {
+            when {
+                expression {
+                    env.SKIP_PIPELINE != 'true' &&
+                    env.RELEASE_KIND == 'production'
+                }
+            }
+            steps {
+                sh '''
+                    set -eu
+                    . .pipeline-venv/bin/activate
+                    cd app
+
+                    echo "Running security-focused static code analysis..."
+                    python -m bandit --severity-level medium --confidence-level medium app.py app_event_logging.py app_metrics.py weather_errors.py weather_service.py
+                '''
+            }
+        }
+
+        // The candidate image: built once per commit, pushed as candidate-<commit>, released only after
+        // the smoke test (the release tag then points at the same digest). A release tag that already
+        // exists is reused if it was built from this commit.
+        stage('Build Candidate Image') {
+            when {
+                expression {
+                    env.SKIP_PIPELINE != 'true' &&
+                    env.RELEASE_KIND == 'production'
+                }
+            }
+            steps {
+                script {
+                    env.CANDIDATE_TAG = "candidate-${env.SOURCE_REVISION}"
+                    env.BUILD_NEEDED = sh(returnStdout: true, script: '''
+                        set -eu
+                        repository_name="${ECR_REPO##*/}"
+                        aws ecr get-login-password --region "$AWS_REGION" |
+                          skopeo login --username AWS --password-stdin "${ECR_REPO%%/*}" >/dev/null
+                        revision_of() {
+                          skopeo inspect --config "docker://$ECR_REPO:$1" |
+                            jq -r '.config.Labels["org.opencontainers.image.revision"] // ""'
+                        }
+                        exists() {
+                          aws ecr describe-images --region "$AWS_REGION" --repository-name "$repository_name" \
+                            --image-ids "imageTag=$1" >/dev/null 2>&1
+                        }
+                        if exists "$IMAGE_TAG"; then
+                          existing=$(revision_of "$IMAGE_TAG")
+                          [ "$existing" = "$SOURCE_REVISION" ] || {
+                            echo "ERROR: $IMAGE_TAG already belongs to $existing; bump VERSION" >&2
+                            exit 1
+                          }
+                          echo "Reusing $ECR_REPO:$IMAGE_TAG" >&2
+                          echo reuse-release
+                        elif exists "$CANDIDATE_TAG"; then
+                          echo "Reusing $ECR_REPO:$CANDIDATE_TAG" >&2
+                          echo reuse-candidate
+                        else
+                          echo build
+                        fi
+                    ''').trim()
+                }
+                container('kaniko') {
+                    sh '''
+                        set -eu
+                        if [ "$BUILD_NEEDED" != build ]; then exit 0; fi
+                        # ECR login through the pod's AWS role (IRSA), by the credential helper in the image.
+                        printf '{"credHelpers":{"%s":"ecr-login"}}\n' "${ECR_REPO%%/*}" > /kaniko/.docker/config.json
+                        /kaniko/executor \
+                          --context "dir://$WORKSPACE/app" \
+                          --dockerfile "$WORKSPACE/app/Dockerfile" \
+                          --destination "$ECR_REPO:$CANDIDATE_TAG" \
+                          --label "org.opencontainers.image.revision=$SOURCE_REVISION" \
+                          --label "org.opencontainers.image.version=$APP_VERSION"
+                    '''
+                }
+                script {
+                    env.LOOKUP_TAG = [
+                        'reuse-release': env.IMAGE_TAG,
+                    ].get(env.BUILD_NEEDED, env.CANDIDATE_TAG)
+                    env.IMAGE_DIGEST = sh(returnStdout: true, script: '''
+                        aws ecr describe-images --region "$AWS_REGION" --repository-name "${ECR_REPO##*/}" \
+                          --image-ids "imageTag=$LOOKUP_TAG" --query 'imageDetails[0].imageDigest' --output text
+                    ''').trim()
+                    if (!(env.IMAGE_DIGEST ==~ /sha256:[0-9a-f]{64}/)) {
+                        error("Could not resolve the digest of ${env.ECR_REPO}:${env.LOOKUP_TAG}")
+                    }
+                    echo "Candidate image: ${env.ECR_REPO}@${env.IMAGE_DIGEST}"
+                    stash name: 'smoke-tests', includes: 'app/tests/**,app/requirements*.txt'
+                }
+            }
+        }
+
+        // The smoke test uses a local Open-Meteo stub, so a release does not depend on the live API.
+        stage('Smoke Test') {
+            when {
+                expression {
+                    env.SKIP_PIPELINE != 'true' &&
+                    env.RELEASE_KIND == 'production'
+                }
+            }
+            steps {
+                script {
+                    podTemplate(cloud: 'eks-ci', namespace: 'ci', inheritFrom: '',
+                                yaml: smokePodYaml("${env.ECR_REPO}@${env.IMAGE_DIGEST}")) {
+                        node(POD_LABEL) {
+                            container('tools') {
+                                unstash 'smoke-tests'
+                                sh '''
+                                    set -eu
+                                    python3.12 -m venv .smoke-venv
+                                    .smoke-venv/bin/python -m pip install --disable-pip-version-check -q \
+                                      -r app/requirements-dev.txt
+                                    python3 app/tests/open_meteo_stub.py --port 8099 &
+                                    for attempt in $(seq 1 60); do
+                                      if curl --fail --silent --max-time 2 http://127.0.0.1:5000/healthz >/dev/null &&
+                                         curl --fail --silent --max-time 2 \
+                                           "http://127.0.0.1:8099/v1/search?name=London" >/dev/null; then
+                                        break
+                                      fi
+                                      if [ "$attempt" -eq 60 ]; then
+                                        echo "ERROR: the candidate image or the stub did not start" >&2
+                                        exit 1
+                                      fi
+                                      sleep 2
+                                    done
+                                    BASE_URL=http://127.0.0.1:5000 \
+                                      .smoke-venv/bin/python -m pytest -q app/tests/selenium_location_test.py
+                                '''
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // The release job tags the image production-v<version>, signs it and deploys it through Argo CD.
+        // It runs in ci-release with the only AWS role that can sign images and the only GitLab push
+        // credential; this pipeline can do neither.
+        stage('Release') {
+            when {
+                expression {
+                    env.SKIP_PIPELINE != 'true' &&
+                    env.RELEASE_KIND == 'production'
+                }
+            }
+            steps {
+                build job: 'release/weather-app-release', wait: true, propagate: true, parameters: [
+                    string(name: 'ENVIRONMENT', value: env.RELEASE_KIND),
+                    string(name: 'SOURCE_REVISION', value: env.SOURCE_REVISION),
+                    string(name: 'IMAGE_DIGEST', value: env.IMAGE_DIGEST),
+                ]
+            }
+        }
+    }
+
+    post {
+        success {
+            script {
+                if (env.SKIP_PIPELINE != 'true') {
+                    def outcome
+                    if (env.RELEASE_KIND == 'production') {
+                        outcome = "deployed through Argo CD"
+                    } else {
+                        outcome = "passed feature-branch tests"
+                    }
+                    sendSlack(
+                        'good',
+                        "${env.JOB_NAME} #${env.BUILD_NUMBER} ${outcome}: ${env.SOURCE_REVISION.take(12)}"
+                    )
+                }
+            }
+        }
+        failure {
+            script {
+                if (env.SKIP_PIPELINE != 'true' || env.CHART_CHECKS == 'true') {
+                    sendSlack(
+                        'danger',
+                        "${env.JOB_NAME} #${env.BUILD_NUMBER} failed: ${env.BUILD_URL}"
+                    )
+                }
+            }
+        }
+        always {
+            echo 'Workspace cleanup is handled by deletion of the ephemeral Kubernetes agent pod.'
+        }
+    }
+}

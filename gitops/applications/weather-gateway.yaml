@@ -1,0 +1,37 @@
+# The Weather App's Gateway (gitops/manifests/weather-gateway.yaml, generated with the certificate and
+# web ACL ARNs). Before weather-app (wave 1), whose HTTPRoute attaches to it.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: weather-gateway
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+    # CRD defaults (Gateway API, ESO) are not drift: compare like the API server applies.
+    argocd.argoproj.io/compare-options: ServerSideDiff=true
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: cluster-addons
+  source:
+    repoURL: https://gitlab.amonsul.org/mark.etlis/weather-app-deploy.git
+    targetRevision: production
+    path: gitops/manifests
+    directory:
+      include: weather-gateway.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: weather-gateway
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 10
+      backoff:
+        duration: 15s
+        factor: 2
+        maxDuration: 5m
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true

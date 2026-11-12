@@ -1,0 +1,30 @@
+# cert-manager with the Vault issuer (gitops/manifests/cert-manager-vault.yaml). Placement follows the
+# other add-ons: on the production pool (decision 59). The webhook listens on 10250, which the control plane may
+# reach on the nodes (terraform/eks security rules).
+crds:
+  enabled: true
+  # Deleting the Application must not delete every Certificate with the CRDs.
+  keep: true
+global:
+  leaderElection:
+    namespace: cert-manager
+nodeSelector: &node
+  role: weather-app
+tolerations: &tolerations
+  - key: pool
+    operator: Equal
+    value: production
+    effect: NoSchedule
+resources:
+  requests:
+    cpu: 20m
+    memory: 64Mi
+webhook:
+  nodeSelector: *node
+  tolerations: *tolerations
+cainjector:
+  nodeSelector: *node
+  tolerations: *tolerations
+startupapicheck:
+  nodeSelector: *node
+  tolerations: *tolerations

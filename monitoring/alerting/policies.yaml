@@ -1,0 +1,8 @@
+# Every alert goes to mark. While amonsul up or down runs, the alerts are silenced
+# (scripts/monitoring-silence.sh), so the rules no longer need a permanent mute.
+apiVersion: 1
+
+policies:
+  - orgId: 1
+    receiver: mark
+    group_by: [grafana_folder, alertname]

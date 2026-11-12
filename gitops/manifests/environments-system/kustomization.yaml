@@ -1,0 +1,15 @@
+# IDP environments: the hourly expiry job and the status exporter (both Python stdlib, no own image).
+# Synced by the environments-system Application; the scripts become a ConfigMap here.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: environments-system
+resources:
+  - rbac.yaml
+  - gitlab-token.yaml
+  - expiry.yaml
+  - status.yaml
+configMapGenerator:
+  - name: environment-scripts
+    files:
+      - expiry.py
+      - status.py

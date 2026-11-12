@@ -1,0 +1,40 @@
+venv/
+.venv/
+.pipeline-venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.idea/
+.env
+*.log
+*.pem
+# The Vault bootstrap CA certificate (public): committed, scripts/create-vault-tls.sh writes it.
+!terraform/vault/vault-ca.pem
+*.key
+*.crt
+*.sqlite3
+
+# Terraform
+*.tfstate
+*.tfstate.*
+.terraform/
+crash.log
+crash.*.log
+*.tfvars
+*.tfvars.json
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
+
+tfplan
+*.tfplan
+
+# Helm dependency archives fetched during cluster bootstrap
+gitops/charts/*/charts/
+gitops/charts/*/Chart.lock
+
+.pre-commit-venv/
+.terragrunt-cache/

@@ -1,0 +1,19 @@
+# The portal's GitLab token (Vault secret/backstage, key gitlab-token): the expiry job deletes expired
+# environment files with it.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: environments-gitlab
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    name: amonsul-vault
+    kind: ClusterSecretStore
+  target:
+    name: environments-gitlab
+    creationPolicy: Owner
+  data:
+    - secretKey: token
+      remoteRef:
+        key: backstage
+        property: gitlab-token

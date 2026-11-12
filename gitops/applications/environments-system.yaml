@@ -1,0 +1,35 @@
+# IDP: the environments' expiry CronJob and status exporter (gitops/manifests/environments-system,
+# Kustomize). After weather-app (wave 1).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: environments-system
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+    # CRD defaults (Gateway API, ESO) are not drift: compare like the API server applies.
+    argocd.argoproj.io/compare-options: ServerSideDiff=true
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: cluster-addons
+  source:
+    repoURL: https://gitlab.amonsul.org/mark.etlis/weather-app-deploy.git
+    targetRevision: production
+    path: gitops/manifests/environments-system
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: environments-system
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 10
+      backoff:
+        duration: 15s
+        factor: 2
+        maxDuration: 5m
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true

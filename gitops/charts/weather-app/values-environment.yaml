@@ -1,0 +1,18 @@
+# On-demand environments (gitops/applications/environments.yaml). The ApplicationSet adds image.tag,
+# ingress.hostPrefixes (env-<name>.) and environment.name/size from the environment's file.
+replicas: 1
+autoscaling:
+  enabled: false
+
+rollout:
+  # No revert window to speak of: an environment is disposable.
+  scaleDownDelaySeconds: 60
+  revisionHistoryLimit: 1
+
+# Non-production pool (decision 59), with CI: no production toleration.
+nodeSelector:
+  role: jenkins-agent
+tolerations: []
+
+environment:
+  enabled: true

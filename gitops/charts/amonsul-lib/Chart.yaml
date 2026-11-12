@@ -1,0 +1,5 @@
+apiVersion: v2
+name: amonsul-lib
+description: Templates shared by the Amonsul charts
+type: library
+version: 0.3.0

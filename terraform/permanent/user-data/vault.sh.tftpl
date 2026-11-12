@@ -1,0 +1,40 @@
+# Vault: its raft data on the retained volume, then its config and the container.
+install -d -m 0755 /srv/vault/config
+mount_retained_volume "${volume_id_nodash}" /srv/vault/data Vault
+chown -R 100:100 /srv/vault/data
+find /srv/vault/data -type f -name '*.db' -exec chmod 0600 {} +
+
+# First boot only: plain HTTP until scripts/configure-vault.sh (amonsul up) installs the TLS listener.
+install -m 0640 -o 100 -g 100 /dev/null /srv/vault/config/vault.hcl
+cat > /srv/vault/config/vault.hcl <<'VAULT_CONFIG'
+ui = true
+disable_mlock = true
+api_addr = "http://${vault_private_ip}:8200"
+cluster_addr = "https://${vault_private_ip}:8201"
+
+storage "raft" {
+  path    = "/vault/data"
+  node_id = "vault-0"
+}
+
+listener "tcp" {
+  address     = "0.0.0.0:8200"
+  tls_disable = 1
+}
+
+seal "awskms" {
+  region     = "${region}"
+  kms_key_id = "${vault_kms_key_id}"
+}
+VAULT_CONFIG
+
+docker pull "${vault_image}"
+docker rm -f vault >/dev/null 2>&1 || true
+docker run --detach \
+  --name vault \
+  --restart unless-stopped \
+  --cap-add IPC_LOCK \
+  --publish 8200:8200 \
+  --volume /srv/vault/config:/vault/config:ro \
+  --volume /srv/vault/data:/vault/data \
+  "${vault_image}" server

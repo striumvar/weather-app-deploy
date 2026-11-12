@@ -1,0 +1,22 @@
+# Red Hat Developer Hub (community build of Backstage) with dynamic plugins: no portal image of our own.
+# The init container installs the plugins listed in templates/configmaps.yaml from the plugin catalog
+# index (and, for Scorecard, from ghcr.io) at every start.
+image:
+  repository: quay.io/rhdh-community/rhdh
+  tag: "1.10"
+catalogIndexImage: quay.io/rhdh/plugin-catalog-index:1.10
+
+# https://<hostPrefix><domain>, on the Weather Gateway; the web ACL lets only the operator IPs in.
+hostPrefix: dev.
+
+# Disposable, like Grafana's database (decision 28): the catalog is ingested again from GitLab.
+postgres:
+  image: postgres:17-alpine@sha256:3540c0362c809df084ffac0ae69fe794515f9de92692f02178bcdce0ef0302ac
+
+gitlab:
+  # Discovery reads catalog-info.yaml from every project the token can see; templates write here.
+  owner: mark.etlis
+
+# Non-production pool (decision 59).
+nodeSelector:
+  role: jenkins-agent

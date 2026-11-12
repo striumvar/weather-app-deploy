@@ -1,0 +1,143 @@
+{{- $host := include "developer-hub.host" . }}
+{{- $gitlab := include "developer-hub.gitlabHost" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: developer-hub-app-config
+data:
+  app-config.amonsul.yaml: |
+    app:
+      title: Amonsul developer portal
+      baseUrl: https://{{ $host }}
+    organization:
+      name: Amonsul
+    backend:
+      baseUrl: https://{{ $host }}
+      cors:
+        origin: https://{{ $host }}
+      auth:
+        externalAccess:
+          - type: legacy
+            options:
+              subject: legacy-default-config
+              secret: ${BACKEND_SECRET}
+      database:
+        client: pg
+        connection:
+          host: developer-hub-postgres
+          port: 5432
+          user: postgres
+          password: ${POSTGRESQL_ADMIN_PASSWORD}
+      reading:
+        allow:
+          - host: {{ $gitlab }}
+    # Guest sign-in: the web ACL lets only the operator IPs reach the portal. GitLab sign-in is a
+    # follow-up (a GitLab OAuth application).
+    auth:
+      environment: development
+      providers:
+        guest:
+          dangerouslyAllowOutsideDevelopment: true
+    signInPage: guest
+    integrations:
+      gitlab:
+        - host: {{ $gitlab }}
+          apiBaseUrl: https://{{ $gitlab }}/api/v4
+          token: ${GITLAB_TOKEN}
+    catalog:
+      rules:
+        - allow: [Component, System, API, Resource, Location, Template, Group, User, Domain]
+    # Feature 3, releases and promotion: Rollouts, pods and image tags in weather-app and env-*.
+    # This cluster, read-only (ClusterRole developer-hub-read). All of it here: a pluginConfig on the
+    # plugin's entry replaces the catalog index's default one, cluster connection included.
+    kubernetes:
+      serviceLocatorMethod:
+        type: multiTenant
+      clusterLocatorMethods:
+        - type: config
+          clusters:
+            - name: ${K8S_CLUSTER_NAME}
+              url: ${K8S_CLUSTER_URL}
+              authProvider: serviceAccount
+              serviceAccountToken: ${K8S_CLUSTER_TOKEN}
+              caFile: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+      customResources:
+        - group: argoproj.io
+          apiVersion: v1alpha1
+          plural: rollouts
+---
+# Plugins on top of the catalog index's defaults (dynamic-plugins.default.yaml): GitLab discovery and
+# scaffolder actions, Kubernetes (with Argo Rollouts), Scorecard with file checks.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: developer-hub-dynamic-plugins
+data:
+  dynamic-plugins.yaml: |
+    includes:
+      - dynamic-plugins.default.yaml
+    plugins:
+      # Feature 1, software catalog: every GitLab project with a catalog-info.yaml (default branch).
+      - package: ./dynamic-plugins/dist/backstage-plugin-catalog-backend-module-gitlab-dynamic
+        disabled: false
+        pluginConfig:
+          catalog:
+            providers:
+              gitlab:
+                default:
+                  host: {{ $gitlab }}
+                  schedule:
+                    frequency:
+                      minutes: 10
+                    timeout:
+                      minutes: 3
+                    initialDelay:
+                      seconds: 15
+      # Feature 2 and the environments: templates that create repositories and push environment files.
+      - package: ./dynamic-plugins/dist/backstage-plugin-scaffolder-backend-module-gitlab-dynamic
+        disabled: false
+      # Feature 3: its configuration is in app-config.amonsul.yaml (kubernetes).
+      - package: ./dynamic-plugins/dist/backstage-plugin-kubernetes-backend-dynamic
+        disabled: false
+      - package: ./dynamic-plugins/dist/backstage-plugin-kubernetes
+        disabled: false
+      # Feature 5, security scorecard: file checks in each component's repository.
+      - package: oci://ghcr.io/redhat-developer/rhdh-plugin-export-overlays/red-hat-developer-hub-backstage-plugin-scorecard:bs_1.49.4__2.7.9!red-hat-developer-hub-backstage-plugin-scorecard
+        disabled: false
+        pluginConfig:
+          dynamicPlugins:
+            frontend:
+              red-hat-developer-hub.backstage-plugin-scorecard:
+                entityTabs:
+                  - path: "/scorecard"
+                    title: Scorecard
+                    mountPoint: entity.page.scorecard
+                mountPoints:
+                  - mountPoint: entity.page.scorecard/cards
+                    importName: EntityScorecardContent
+                    config:
+                      layout:
+                        gridColumn: 1 / -1
+                      if:
+                        allOf:
+                          - isKind: component
+      - package: oci://ghcr.io/redhat-developer/rhdh-plugin-export-overlays/red-hat-developer-hub-backstage-plugin-scorecard-backend:bs_1.49.4__2.7.9!red-hat-developer-hub-backstage-plugin-scorecard-backend
+        disabled: false
+        pluginConfig:
+          scorecard:
+            dataRetentionDays: 90
+      - package: oci://ghcr.io/redhat-developer/rhdh-plugin-export-overlays/red-hat-developer-hub-backstage-plugin-scorecard-backend-module-filecheck:bs_1.49.4__0.1.11!red-hat-developer-hub-backstage-plugin-scorecard-backend-module-filecheck
+        disabled: false
+        pluginConfig:
+          scorecard:
+            metricProviders:
+              filecheck:
+                fileExistence:
+                  options:
+                    files:
+                      secret-scanning: .pre-commit-config.yaml
+                      security-policy: SECURITY.md
+                      code-owners: CODEOWNERS
+                      ci-pipeline: Jenkinsfile
+                      container-build: Dockerfile
+                      catalog-entry: catalog-info.yaml

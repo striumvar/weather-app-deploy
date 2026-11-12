@@ -1,0 +1,17 @@
+# Placement follows the other add-ons: on the production pool (decision 59).
+controller:
+  replicas: 1
+  # Sized from measured usage; requested nothing before.
+  resources:
+    requests:
+      cpu: 25m
+      memory: 128Mi
+  nodeSelector:
+    role: weather-app
+  tolerations:
+    - key: pool
+      operator: Equal
+      value: production
+      effect: NoSchedule
+dashboard:
+  enabled: false

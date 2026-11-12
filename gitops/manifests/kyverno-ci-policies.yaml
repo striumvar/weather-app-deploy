@@ -1,0 +1,42 @@
+# Second layer behind Pod Security admission for the namespaces where Jenkins runs build pods:
+# no privileged containers, no host namespaces, no host paths. Pod Security (baseline or restricted,
+# jenkins-namespaces chart) enforces the same while Kyverno is unavailable, hence failurePolicy Ignore.
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: ci-pods-no-host-access
+  annotations:
+    # Synced with Kyverno's own Application before its CRDs may exist on a fresh cluster.
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  validationActions:
+    - Deny
+  failurePolicy: Ignore
+  evaluation:
+    background:
+      enabled: false
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: [ci, ci-terraform, ci-release]
+  validations:
+    - expression: >-
+        object.spec.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) ||
+        c.securityContext.privileged == false) &&
+        (!has(object.spec.initContainers) || object.spec.initContainers.all(c, !has(c.securityContext) ||
+        !has(c.securityContext.privileged) || c.securityContext.privileged == false))
+      message: "Build pods may not run privileged containers."
+    - expression: >-
+        (!has(object.spec.hostNetwork) || object.spec.hostNetwork == false) &&
+        (!has(object.spec.hostPID) || object.spec.hostPID == false) &&
+        (!has(object.spec.hostIPC) || object.spec.hostIPC == false)
+      message: "Build pods may not use the host network, PID or IPC namespace."
+    - expression: "!has(object.spec.volumes) || object.spec.volumes.all(v, !has(v.hostPath))"
+      message: "Build pods may not mount host paths."

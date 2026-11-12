@@ -1,0 +1,160 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: developer-hub
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: developer-hub
+  template:
+    metadata:
+      labels:
+        app: developer-hub
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmaps.yaml") . | sha256sum }}
+    spec:
+      serviceAccountName: developer-hub
+      {{- include "developer-hub.placement" . | nindent 6 }}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      # As in the RHDH chart (backstage 7.0.1): installs the enabled plugins into dynamic-plugins-root and
+      # writes app-config.dynamic-plugins.yaml there.
+      initContainers:
+        - name: install-dynamic-plugins
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          command: [./install-dynamic-plugins.sh, /dynamic-plugins-root]
+          workingDir: /opt/app-root/src
+          env:
+            - name: NPM_CONFIG_USERCONFIG
+              value: /opt/app-root/src/.npmrc.dynamic-plugins
+            - name: MAX_ENTRY_SIZE
+              value: "40000000"
+            - name: CATALOG_INDEX_IMAGE
+              value: {{ .Values.catalogIndexImage | quote }}
+            - name: CATALOG_ENTITIES_EXTRACT_DIR
+              value: /extensions
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              memory: 2560Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: dynamic-plugins-root
+              mountPath: /dynamic-plugins-root
+            - name: dynamic-plugins
+              mountPath: /opt/app-root/src/dynamic-plugins.yaml
+              subPath: dynamic-plugins.yaml
+              readOnly: true
+            - name: npmcache
+              mountPath: /opt/app-root/src/.npm/_cacache
+            - name: extensions
+              mountPath: /extensions
+            - name: temp
+              mountPath: /tmp
+      containers:
+        - name: backstage
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          args:
+            - --config
+            - dynamic-plugins-root/app-config.dynamic-plugins.yaml
+            - --config
+            - /opt/app-root/src/app-config.amonsul.yaml
+          env:
+            - name: BACKEND_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: developer-hub-backend
+                  key: password
+            - name: POSTGRESQL_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: developer-hub-postgres
+                  key: password
+            - name: GITLAB_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: developer-hub-gitlab
+                  key: token
+            # Read by the defaults of the GitLab and Kubernetes plugins (dynamic-plugins.default.yaml).
+            - name: GITLAB_HOST
+              value: {{ include "developer-hub.gitlabHost" . | quote }}
+            - name: GITLAB_DISCOVERY_GROUP
+              value: ""
+            - name: K8S_CLUSTER_NAME
+              value: {{ printf "%s-cluster" .Values.global.permanent.projectPrefix | quote }}
+            - name: K8S_CLUSTER_URL
+              value: https://kubernetes.default.svc
+            - name: K8S_CLUSTER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: developer-hub-kubernetes-token
+                  key: token
+          ports:
+            - name: backend
+              containerPort: 7007
+          # Plugins load at start: allow up to 10 minutes.
+          startupProbe:
+            httpGet:
+              path: /.backstage/health/v1/liveness
+              port: backend
+            periodSeconds: 20
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /.backstage/health/v1/readiness
+              port: backend
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /.backstage/health/v1/liveness
+              port: backend
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 250m
+              memory: 1Gi
+            limits:
+              memory: 2560Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: dynamic-plugins-root
+              mountPath: /opt/app-root/src/dynamic-plugins-root
+            - name: app-config
+              mountPath: /opt/app-root/src/app-config.amonsul.yaml
+              subPath: app-config.amonsul.yaml
+              readOnly: true
+            - name: extensions
+              mountPath: /extensions
+            - name: temp
+              mountPath: /tmp
+      volumes:
+        - name: dynamic-plugins-root
+          emptyDir: {}
+        - name: dynamic-plugins
+          configMap:
+            name: developer-hub-dynamic-plugins
+        - name: app-config
+          configMap:
+            name: developer-hub-app-config
+        - name: npmcache
+          emptyDir: {}
+        - name: extensions
+          emptyDir: {}
+        - name: temp
+          emptyDir: {}

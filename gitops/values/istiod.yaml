@@ -1,0 +1,16 @@
+# Control plane, with the other add-ons on the production pool (decision 59). Small fixed requests:
+# the chart default reserves 500m CPU / 2 GiB.
+profile: ambient
+autoscaleEnabled: false
+replicaCount: 1
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+nodeSelector:
+  role: weather-app
+tolerations:
+  - key: pool
+    operator: Equal
+    value: production
+    effect: NoSchedule

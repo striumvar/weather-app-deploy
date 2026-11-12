@@ -1,0 +1,6 @@
+apiVersion: v2
+name: developer-hub
+description: The developer portal (IDP) - Red Hat Developer Hub community build of Backstage, with dynamic plugins
+type: application
+version: 0.1.0
+appVersion: "1.10"

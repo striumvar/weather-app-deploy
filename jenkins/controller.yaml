@@ -1,0 +1,96 @@
+credentials:
+  system:
+    domainCredentials:
+      - credentials:
+          # SYSTEM scope: only Jenkins itself (the eks-ci cloud) can use it, never a pipeline.
+          - string:
+              scope: SYSTEM
+              id: "eks-service-account"
+              secret: "${KUBERNETES_TOKEN}"
+              description: "Token limited to the ci namespace (eks-ci cloud)"
+
+          # SYSTEM scope: only Jenkins itself (the eks-terraform cloud) can use it, never a pipeline.
+          - string:
+              scope: SYSTEM
+              id: "eks-terraform-service-account"
+              secret: "${KUBERNETES_TERRAFORM_TOKEN}"
+              description: "Token limited to the ci-terraform namespace (Terraform pipeline)"
+
+          # GitLab project access token: Reporter, read_repository only. Checkout and job definitions.
+          # GitLab accepts any non-empty username with a token.
+          - usernamePassword:
+              scope: GLOBAL
+              id: "gitlab-checkout-token"
+              username: "jenkins-checkout"
+              password: "${GITLAB_CHECKOUT_TOKEN}"
+              description: "GitLab project token (read_repository) for checkout"
+
+          # SYSTEM scope: only Jenkins itself (the eks-release cloud) can use it, never a pipeline.
+          - string:
+              scope: SYSTEM
+              id: "eks-release-service-account"
+              secret: "${KUBERNETES_RELEASE_TOKEN}"
+              description: "Token limited to the ci-release namespace (release pipeline)"
+
+          # The GitLab push token is not here: it is a credential of the release folder only
+          # (init.groovy.d/40-amonsul-release-pipeline.groovy).
+
+          - string:
+              scope: GLOBAL
+              id: "slack-token"
+              secret: "${SLACK_TOKEN}"
+              description: "Slack bot token (chat:write) for the Slack plugin"
+
+unclassified:
+  slackNotifier:
+    botUser: true
+    room: "#devops-alerts"
+    teamDomain: "weatherapp-mpc2174"
+    tokenCredentialId: "slack-token"
+  # One lock for changes to the running platform: the Terraform pipeline's apply and the release
+  # job's GitOps push wait for each other.
+  lockableResourcesManager:
+    declaredResources:
+      - name: "platform"
+        description: "Terraform apply of terraform/permanent, or a production GitOps push"
+
+jenkins:
+  numExecutors: 0
+  clouds:
+    - kubernetes:
+        name: "eks-ci"
+        namespace: "ci"
+        serverUrl: "${KUBERNETES_URL}"
+        serverCertificate: "${KUBERNETES_CA}"
+        credentialsId: "eks-service-account"
+        jenkinsUrl: "${JENKINS_PUBLIC_URL}"
+        webSocket: true
+        connectTimeout: 10
+        readTimeout: 30
+        containerCapStr: "10"
+    # Only jobs in folders that permit it (the infrastructure folder) may use this cloud.
+    - kubernetes:
+        name: "eks-terraform"
+        namespace: "ci-terraform"
+        serverUrl: "${KUBERNETES_URL}"
+        serverCertificate: "${KUBERNETES_CA}"
+        credentialsId: "eks-terraform-service-account"
+        jenkinsUrl: "${JENKINS_PUBLIC_URL}"
+        webSocket: true
+        usageRestricted: true
+        connectTimeout: 10
+        readTimeout: 30
+        containerCapStr: "2"
+    # Only the release folder may use this cloud: it runs pods with the AWS role that signs images.
+    - kubernetes:
+        name: "eks-release"
+        namespace: "ci-release"
+        serverUrl: "${KUBERNETES_URL}"
+        serverCertificate: "${KUBERNETES_CA}"
+        credentialsId: "eks-release-service-account"
+        jenkinsUrl: "${JENKINS_PUBLIC_URL}"
+        webSocket: true
+        usageRestricted: true
+        connectTimeout: 10
+        readTimeout: 30
+        containerCapStr: "2"

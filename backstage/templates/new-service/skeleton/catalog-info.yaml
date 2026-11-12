@@ -1,0 +1,14 @@
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: ${{ values.name }}
+  description: ${{ values.description }}
+  annotations:
+    backstage.io/source-location: url:https://gitlab.amonsul.org/mark.etlis/${{ values.name }}/-/tree/main/
+    gitlab.com/project-slug: mark.etlis/${{ values.name }}
+    backstage.io/kubernetes-label-selector: app=${{ values.name }}
+spec:
+  type: service
+  lifecycle: experimental
+  owner: ${{ values.owner }}
+  system: amonsul

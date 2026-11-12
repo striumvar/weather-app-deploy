@@ -1,0 +1,28 @@
+title = "Amonsul Weather App Gitleaks configuration"
+
+[extend]
+useDefault = true
+
+# Jenkins plugin versions contain high-entropy hashes and plugin names such as
+# "*-api", which trigger the generic API-key detector. This file contains only
+# the pinned Jenkins plugin inventory.
+[[allowlists]]
+description = "Jenkins plugin version identifiers"
+targetRules = ["generic-api-key"]
+paths = [
+  '''^jenkins/plugins\.txt$'''
+]
+
+# Historical infrastructure template contained this literal placeholder.
+# Restrict the exception to this exact rule, path, and placeholder line.
+[[allowlists]]
+description = "Historical GitLab token placeholder"
+targetRules = ["hashicorp-tf-password"]
+condition = "AND"
+paths = [
+  '''^terraform/modules/infrastructure/ec2\.tf$'''
+]
+regexTarget = "line"
+regexes = [
+  '''password:\s*"PENDING_GITLAB_TOKEN"'''
+]

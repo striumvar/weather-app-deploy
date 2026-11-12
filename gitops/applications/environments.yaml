@@ -1,0 +1,84 @@
+# On-demand environments (IDP phase 1): one Application per file in the environments repository
+# (environments/<name>.yaml: name, owner, image, size, expires). Each runs the weather-app chart in its own
+# namespace env-<name>, on the non-production pool, at https://env-<name>.<domain> (operator IPs and the
+# NAT only, web ACL). Adding the file creates the environment, deleting it removes it; the portal's
+# templates and the expiry CronJob (environments-system) do both. After weather-app (wave 1).
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: environments
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - git:
+        repoURL: https://gitlab.amonsul.org/mark.etlis/environments.git
+        revision: main
+        files:
+          - path: "environments/*.yaml"
+  template:
+    metadata:
+      name: 'env-{{ .name }}'
+      labels:
+        amonsul.org/environment: '{{ .name }}'
+      annotations:
+        amonsul.org/owner: '{{ .owner }}'
+        amonsul.org/expires: '{{ .expires }}'
+        argocd.argoproj.io/compare-options: ServerSideDiff=true
+      finalizers:
+        - resources-finalizer.argocd.argoproj.io
+    spec:
+      project: environments
+      source:
+        repoURL: https://gitlab.amonsul.org/mark.etlis/weather-app-deploy.git
+        targetRevision: production
+        path: gitops/charts/weather-app
+        helm:
+          releaseName: weather-app
+          valueFiles:
+            - ../../values/permanent.yaml
+            - ../../values/eks.yaml
+            - values-environment.yaml
+          valuesObject:
+            image:
+              tag: '{{ .image }}'
+            ingress:
+              hostPrefixes:
+                - 'env-{{ .name }}.'
+            environment:
+              name: '{{ .name }}'
+              size: '{{ .size }}'
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: 'env-{{ .name }}'
+      # As for weather-app: the Rollout controller owns the Services' pod-template-hash selector.
+      ignoreDifferences:
+        - group: ""
+          kind: Service
+          jqPathExpressions:
+            - .spec.selector["rollouts-pod-template-hash"]
+            - .metadata.annotations["argo-rollouts.argoproj.io/managed-by-rollouts"]
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        retry:
+          limit: 10
+          backoff:
+            duration: 15s
+            factor: 2
+            maxDuration: 5m
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+          - RespectIgnoreDifferences=true
+        # In the ambient mesh like weather-app; routes allowed on the Weather Gateway's https listener.
+        managedNamespaceMetadata:
+          labels:
+            istio.io/dataplane-mode: ambient
+            amonsul.org/environment: '{{ .name }}'
+            amonsul.org/weather-gateway: allowed
+      revisionHistoryLimit: 3

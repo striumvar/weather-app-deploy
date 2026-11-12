@@ -1,0 +1,59 @@
+# Metrics per environment for Mimir/Grafana (prometheus.io/scrape: Alloy's annotation autodiscovery).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: environment-status
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: environment-status
+  template:
+    metadata:
+      labels:
+        app: environment-status
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9101"
+        prometheus.io/path: /metrics
+    spec:
+      serviceAccountName: environment-status
+      nodeSelector:
+        role: jenkins-agent
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: status
+          image: python:3.13-alpine@sha256:1e1f6334529d1fb26a2ef619d7cffb30a7c7d7cc1cc7338ebee283a58d1aeaca
+          command: [python3, /scripts/status.py]
+          env:
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+            - name: DOMAIN
+              value: amonsul.org
+          ports:
+            - name: metrics
+              containerPort: 9101
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+      volumes:
+        - name: scripts
+          configMap:
+            name: environment-scripts

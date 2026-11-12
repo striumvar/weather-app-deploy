@@ -1,0 +1,29 @@
+{{- if .Values.autoscaling.enabled }}
+# Scales the Rollout on CPU. The Rollout leaves replicas to it (templates/rollout.yaml omits the field),
+# so Argo CD and the HPA never set it against each other. During a blue-green release the preview
+# pods follow the same count.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: weather-app
+  labels:
+    {{- include "amonsul.labels" . | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: argoproj.io/v1alpha1
+    kind: Rollout
+    name: weather-app
+  minReplicas: {{ .Values.autoscaling.minReplicas }}
+  maxReplicas: {{ .Values.autoscaling.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.autoscaling.targetCPUUtilizationPercentage }}
+  behavior:
+    scaleDown:
+      # Requests come in bursts; do not drop pods the moment one ends.
+      stabilizationWindowSeconds: 300
+{{- end }}

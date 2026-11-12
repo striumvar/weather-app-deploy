@@ -1,0 +1,38 @@
+# Before weather-app (wave 1), which needs the Rollout CRDs.
+# No finalizer: deleting this Application must not delete the CRDs and with them the weather-app Rollout.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: argo-rollouts
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  project: cluster-addons
+  sources:
+    - repoURL: https://argoproj.github.io/argo-helm
+      chart: argo-rollouts
+      targetRevision: 2.43.8
+      helm:
+        releaseName: argo-rollouts
+        valueFiles:
+          - $values/gitops/values/argo-rollouts.yaml
+    - repoURL: https://gitlab.amonsul.org/mark.etlis/weather-app-deploy.git
+      targetRevision: production
+      ref: values
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argo-rollouts
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 10
+      backoff:
+        duration: 15s
+        factor: 2
+        maxDuration: 5m
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true

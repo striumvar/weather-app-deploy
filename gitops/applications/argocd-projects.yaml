@@ -1,0 +1,31 @@
+# The AppProjects. scripts/bootstrap-cluster.sh applies gitops/projects/ once before root.yaml
+# (an Application's project must exist first); this Application keeps them in sync afterwards.
+# No prune and no finalizer: removing a project is a deliberate manual step.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: argocd-projects
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-10"
+spec:
+  project: argocd-control
+  source:
+    repoURL: https://gitlab.amonsul.org/mark.etlis/weather-app-deploy.git
+    targetRevision: production
+    path: gitops/projects
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: true
+    retry:
+      limit: 10
+      backoff:
+        duration: 15s
+        factor: 2
+        maxDuration: 5m
+    syncOptions:
+      - ServerSideApply=true

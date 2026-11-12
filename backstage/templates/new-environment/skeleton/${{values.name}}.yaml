@@ -1,0 +1,6 @@
+# Created by the developer portal (template new-environment). Delete this file to remove the environment.
+name: ${{ values.name }}
+owner: ${{ values.owner }}
+image: ${{ values.image }}
+size: ${{ values.size }}
+expires: "${{ values.expires }}"

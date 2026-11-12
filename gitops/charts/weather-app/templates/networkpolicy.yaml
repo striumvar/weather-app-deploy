@@ -1,0 +1,34 @@
+# App pods (stable and preview): inbound only from the ALB, Alloy (namespace monitoring) and the smoke jobs;
+# outbound only DNS and HTTPS outside the VPC (open-meteo).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: weather-app
+  labels:
+    {{- include "amonsul.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: weather-app
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+{{- range .Values.global.permanent.publicSubnetCidrs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+{{- end }}
+        - podSelector:
+            matchLabels:
+              app: weather-app-smoke
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - protocol: TCP
+          port: {{ .Values.service.targetPort }}
+    {{- include "amonsul.netpol.ingressAmbient" (list (dict "podSelector" (dict "matchLabels" (dict "app" "weather-app-smoke")))) | nindent 4 }}
+  egress:
+    {{- include "amonsul.netpol.egressDns" .Values.global.eks.serviceCidr | nindent 4 }}
+    {{- include "amonsul.netpol.egressHttpsExternal" (list .Values.global.permanent.vpcCidr .Values.global.eks.serviceCidr) | nindent 4 }}

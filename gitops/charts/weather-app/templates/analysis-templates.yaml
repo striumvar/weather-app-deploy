@@ -1,0 +1,79 @@
+# Smoke checks of a release. The Rollout runs weather-app-smoke-preview against the new pods before
+# it moves traffic, and weather-app-smoke-public through the ALB (the environment's first host) after. A failed check aborts the
+# release: traffic stays on, or returns to, the previous pods.
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: weather-app-smoke-preview
+  labels:
+    {{- include "amonsul.labels" . | nindent 4 }}
+spec:
+  metrics:
+    - name: healthz
+      provider:
+        job:
+          spec:
+            backoffLimit: 2
+            activeDeadlineSeconds: 300
+            template:
+              metadata:
+                labels:
+                  {{- include "amonsul.podLabels" . | nindent 18 }}
+                  app: weather-app-smoke
+              spec:
+                restartPolicy: Never
+                nodeSelector:
+                  {{- toYaml .Values.delivery.nodeSelector | nindent 18 }}
+                containers:
+                  - name: smoke
+                    image: {{ .Values.delivery.smokeImage | quote }}
+                    imagePullPolicy: IfNotPresent
+                    command: ["/bin/sh", "-ec"]
+                    args:
+                      - |
+                        for attempt in $(seq 1 60); do
+                          if curl --fail --silent --max-time 3 http://weather-app-preview/healthz; then
+                            exit 0
+                          fi
+                          sleep 2
+                        done
+                        exit 1
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: weather-app-smoke-public
+  labels:
+    {{- include "amonsul.labels" . | nindent 4 }}
+spec:
+  metrics:
+    - name: healthz
+      provider:
+        job:
+          spec:
+            backoffLimit: 2
+            activeDeadlineSeconds: 600
+            template:
+              metadata:
+                labels:
+                  {{- include "amonsul.podLabels" . | nindent 18 }}
+                  app: weather-app-smoke
+              spec:
+                restartPolicy: Never
+                nodeSelector:
+                  {{- toYaml .Values.delivery.nodeSelector | nindent 18 }}
+                containers:
+                  - name: smoke
+                    image: {{ .Values.delivery.smokeImage | quote }}
+                    imagePullPolicy: IfNotPresent
+                    command: ["/bin/sh", "-ec"]
+                    args:
+                      - |
+                        for attempt in $(seq 1 120); do
+                          if curl --fail --silent --max-time 5 \
+                            {{ printf "https://%s%s/healthz" (first .Values.ingress.hostPrefixes) .Values.global.permanent.domain | quote }}; then
+                            exit 0
+                          fi
+                          sleep 5
+                        done
+                        exit 1

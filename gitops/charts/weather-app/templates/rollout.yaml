@@ -1,0 +1,87 @@
+# Blue-green through Argo Rollouts. A new image starts as a second ReplicaSet behind
+# weather-app-preview; after the preview smoke check the controller points weather-app at it.
+# The previous ReplicaSet stays up for rollout.scaleDownDelaySeconds: a revert inside that window
+# switches back at once, without starting pods.
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: weather-app
+  labels:
+    {{- include "amonsul.labels" . | nindent 4 }}
+    app: weather-app
+spec:
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.replicas }}
+  {{- end }}
+  revisionHistoryLimit: {{ .Values.rollout.revisionHistoryLimit }}
+  selector:
+    matchLabels:
+      app: weather-app
+  strategy:
+    blueGreen:
+      activeService: weather-app
+      previewService: weather-app-preview
+      autoPromotionEnabled: true
+      scaleDownDelaySeconds: {{ .Values.rollout.scaleDownDelaySeconds }}
+      prePromotionAnalysis:
+        templates:
+          - templateName: weather-app-smoke-preview
+      postPromotionAnalysis:
+        templates:
+          - templateName: weather-app-smoke-public
+  template:
+    metadata:
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "{{ .Values.service.targetPort }}"
+        prometheus.io/path: /metrics
+      labels:
+        {{- include "amonsul.podLabels" . | nindent 8 }}
+        app: weather-app
+        release: {{ .Values.image.tag | quote }}
+    spec:
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      nodeSelector:
+        {{- toYaml .Values.nodeSelector | nindent 8 }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # Each revision's pods split evenly over the weather nodes (node label weather-slot: a, b).
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: weather-slot
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app: weather-app
+          matchLabelKeys:
+            - rollouts-pod-template-hash
+      containers:
+        - name: weather-app
+          image: "{{ .Values.global.permanent.accountId }}.dkr.ecr.{{ .Values.global.permanent.region }}.amazonaws.com/{{ .Values.image.name }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.service.targetPort }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          env:
+            - name: APP_VERSION
+              value: {{ .Values.image.tag | quote }}
+          startupProbe:
+            {{- toYaml .Values.startupProbe | nindent 12 }}
+          readinessProbe:
+            {{- toYaml .Values.readinessProbe | nindent 12 }}
+          livenessProbe:
+            {{- toYaml .Values.livenessProbe | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

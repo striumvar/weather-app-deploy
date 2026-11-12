@@ -1,0 +1,15 @@
+# Resource metrics (metrics.k8s.io) for the weather-app HPA and kubectl top.
+# Placement follows the other add-ons: on the production pool (decision 59). It reaches the kubelets on 10250
+# (node security group) and the API server reaches it on 10250 too (control plane to kubelet rule).
+replicas: 1
+nodeSelector:
+  role: weather-app
+tolerations:
+  - key: pool
+    operator: Equal
+    value: production
+    effect: NoSchedule
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi

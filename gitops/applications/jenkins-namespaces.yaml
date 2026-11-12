@@ -1,0 +1,36 @@
+# Namespaces where Jenkins runs build pods (ci, ci-terraform, ci-release) and what those pods may do.
+# Wave -5: these exist before everything else.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: jenkins-namespaces
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-5"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: jenkins-namespaces
+  source:
+    repoURL: https://gitlab.amonsul.org/mark.etlis/weather-app-deploy.git
+    targetRevision: production
+    path: gitops/charts/jenkins-namespaces
+    helm:
+      valueFiles:
+        - ../../values/permanent.yaml
+        - ../../values/eks.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: ci
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 10
+      backoff:
+        duration: 15s
+        factor: 2
+        maxDuration: 5m
+    syncOptions:
+      - ServerSideApply=true

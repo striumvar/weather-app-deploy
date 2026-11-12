@@ -1,0 +1,53 @@
+apiVersion: scaffolder.backstage.io/v1beta3
+kind: Template
+metadata:
+  name: new-service
+  title: New service
+  description: >-
+    A new Python web service in its own GitLab repository, with what the security scorecard checks:
+    Dockerfile, Jenkinsfile, secret scanning (gitleaks), SECURITY.md, CODEOWNERS and a catalog entry.
+  tags: [python, recommended]
+spec:
+  owner: group:platform
+  type: service
+  parameters:
+    - title: Service
+      required: [name, description]
+      properties:
+        name:
+          title: Name
+          type: string
+          description: Lowercase letters, digits and hyphens; the repository is gitlab.amonsul.org/mark.etlis/<name>.
+          pattern: '^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$'
+        description:
+          title: Description
+          type: string
+        owner:
+          title: Owner
+          type: string
+          default: group:platform
+  steps:
+    - id: render
+      name: Render the skeleton
+      action: fetch:template
+      input:
+        url: ./skeleton
+        values:
+          name: ${{ parameters.name }}
+          description: ${{ parameters.description }}
+          owner: ${{ parameters.owner }}
+    - id: publish
+      name: Create the GitLab repository
+      action: publish:gitlab
+      input:
+        repoUrl: gitlab.amonsul.org?owner=mark.etlis&repo=${{ parameters.name }}
+        defaultBranch: main
+        repoVisibility: private
+        description: ${{ parameters.description }}
+  output:
+    links:
+      - title: Repository
+        url: ${{ steps['publish'].output.remoteUrl }}
+    text:
+      - title: Next
+        content: The catalog picks the service up from its catalog-info.yaml within 10 minutes (GitLab discovery).

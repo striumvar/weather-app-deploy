@@ -1,0 +1,12 @@
+// ${{ values.name }}: build and test. The Jenkins job for this repository is set up separately
+// (the platform's jobs come from jenkins/init.groovy.d in weather-app-deploy).
+pipeline {
+    agent any
+    stages {
+        stage('Test') {
+            steps {
+                sh 'python3 -m py_compile app.py'
+            }
+        }
+    }
+}

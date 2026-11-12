@@ -1,0 +1,3 @@
+# Jenkins changes only this release-state file on the production branch.
+image:
+  tag: "production-v5.0.33"

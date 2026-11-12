@@ -1,0 +1,46 @@
+# cert-manager and its Vault issuer (D6), before anything that requests certificates. Its own
+# Application: the CRDs must exist before the issuer and the Certificates of later waves.
+# No finalizer: deleting this Application must not delete the issued certificates.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cert-manager
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  project: cluster-addons
+  sources:
+    - repoURL: https://charts.jetstack.io
+      chart: cert-manager
+      targetRevision: v1.21.3
+      helm:
+        releaseName: cert-manager
+        valueFiles:
+          - $values/gitops/values/cert-manager.yaml
+    - repoURL: https://gitlab.amonsul.org/mark.etlis/weather-app-deploy.git
+      targetRevision: production
+      ref: values
+    # The Vault issuer and its AppRole secret, generated with Vault's address and CA
+    # (scripts/render-infra-values.py).
+    - repoURL: https://gitlab.amonsul.org/mark.etlis/weather-app-deploy.git
+      targetRevision: production
+      path: gitops/manifests
+      directory:
+        include: cert-manager-vault.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: cert-manager
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 10
+      backoff:
+        duration: 15s
+        factor: 2
+        maxDuration: 5m
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true

@@ -1,0 +1,274 @@
+// Terraform pipeline: plans and applies terraform/permanent only; signs the terraform/eks code.
+// Runs from production, in ci-terraform, with the terraform-pipeline AWS role. Apply needs approval.
+pipeline {
+    agent {
+        kubernetes {
+            cloud 'eks-terraform'
+            namespace 'ci-terraform'
+            defaultContainer 'terraform'
+            yaml '''
+apiVersion: v1
+kind: Pod
+spec:
+  serviceAccountName: terraform-runner
+  nodeSelector:
+    role: jenkins-agent
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: jnlp
+      image: jenkins/inbound-agent:3355.v388858a_47b_33-3-jdk21@sha256:808b6089af2afcc179922cb2072b532f63ce46e050b285c94655d9522045dbce
+      resources:
+        requests:
+          cpu: 100m
+          memory: 256Mi
+        limits:
+          cpu: 500m
+          memory: 512Mi
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+      volumeMounts:
+        - name: workspace
+          mountPath: /home/jenkins/agent
+    - name: terraform
+      image: 235527546068.dkr.ecr.us-east-1.amazonaws.com/amonsul-eks-jenkins:terraform-v4@sha256:1a2cc702eb3c58ffe28676e273907a646a261472093b534ac753251822fffda2
+      imagePullPolicy: Always
+      command: ["cat"]
+      tty: true
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests:
+          cpu: 250m
+          memory: 512Mi
+        limits:
+          cpu: "1"
+          memory: 2Gi
+      volumeMounts:
+        - name: workspace
+          mountPath: /home/jenkins/agent
+  volumes:
+    - name: workspace
+      emptyDir: {}
+'''
+        }
+    }
+
+    options {
+        disableConcurrentBuilds()
+        timeout(time: 90, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '30'))
+        timestamps()
+    }
+
+    environment {
+        AWS_REGION = 'us-east-1'
+        AWS_DEFAULT_REGION = 'us-east-1'
+        STATE_BUCKET = 'amonsul-eks-tfstate-235527546068'
+        COSIGN_KEY = 'awskms:///alias/amonsul-eks-cosign'
+        TF_IN_AUTOMATION = '1'
+        TF_INPUT = '0'
+        // terraform/permanent runs through Terragrunt: with terraform (its default is tofu), and with the
+        // plan text passed through unchanged (Sign Plan greps it). No TG_NON_INTERACTIVE: it answers yes to every prompt.
+        TG_TF_PATH = 'terraform'
+        TG_TF_FORWARD_STDOUT = 'true'
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                checkout scm
+                script {
+                    env.REVISION = sh(script: 'git rev-parse HEAD', returnStdout: true).trim()
+                    currentBuild.displayName = "#${env.BUILD_NUMBER} ${env.REVISION.take(12)}"
+                }
+            }
+        }
+
+        stage('Secret Scan') {
+            steps {
+                sh 'gitleaks git --redact=100 --config .gitleaks.toml .'
+            }
+        }
+
+        // trivy has no vulnerability data for Terraform providers, so the dependency check is the
+        // lock file: init fails if any provider differs from the recorded versions and checksums.
+        stage('Provider Lock Verification') {
+            steps {
+                sh '''
+                    set -eu
+                    for stack in state permanent eks; do
+                      terraform -chdir="terraform/$stack" init -backend=false -lockfile=readonly
+                    done
+                '''
+            }
+        }
+
+        stage('IaC Security Scan') {
+            steps {
+                sh 'trivy config --quiet --exit-code 1 --severity HIGH,CRITICAL terraform/'
+            }
+        }
+
+        // Plan runs before the approval and apply runs with this pipeline's AWS role: terraform/permanent
+        // must not run code of its own at either point. No external data sources (they run at plan
+        // time), no local-exec or remote-exec provisioners, and no provider but hashicorp/aws.
+        // Terragrunt files (terraform/**/*.hcl) can run code too: scripts/check-terragrunt-config.sh allowlists them.
+        stage('Code Execution Check') {
+            steps {
+                sh '''
+                    set -eu
+                    if grep -rnE 'data[[:space:]]+"external"|provisioner[[:space:]]+"(local|remote)-exec"' \\
+                        --include='*.tf' --include='*.tf.json' terraform/permanent; then
+                      echo "ERROR: terraform/permanent may not run code at plan or apply time" >&2
+                      exit 1
+                    fi
+                    providers=$(sed -n 's/^provider "\\(.*\\)" {$/\\1/p' terraform/permanent/.terraform.lock.hcl)
+                    if [ "$providers" != "registry.terraform.io/hashicorp/aws" ]; then
+                      echo "ERROR: terraform/permanent may use only hashicorp/aws; the lock file lists: $providers" >&2
+                      exit 1
+                    fi
+                    scripts/check-terragrunt-config.sh
+                '''
+            }
+        }
+
+        stage('Static Analysis') {
+            steps {
+                sh '''
+                    set -eu
+                    git ls-files 'terraform/*.tf' 'terraform/*.tftest.hcl' | xargs terraform fmt -check
+                    for stack in state permanent eks; do
+                      terraform -chdir="terraform/$stack" validate
+                    done
+                    # A plan of terraform/permanent against a mocked AWS provider: the edge on and off,
+                    # and the variable validations (terraform/permanent/tests).
+                    terraform -chdir=terraform/permanent test
+                    cd terraform && tflint --recursive
+                '''
+            }
+        }
+
+        // amonsul up applies terraform/eks only if this exact tree and terraform/root.hcl (which Terragrunt
+        // includes: backend, cache directory) have a valid signature.
+        stage('Sign EKS Configuration') {
+            steps {
+                sh '''
+                    set -eu
+                    tree=$(git rev-parse HEAD:terraform/eks)
+                    root=$(git rev-parse HEAD:terraform/root.hcl)
+                    printf '%s\\n%s\\n' "$tree" "$root" > eks-tree.txt
+                    cosign sign-blob --yes --tlog-upload=false --key "$COSIGN_KEY" \\
+                      --output-signature eks-tree.sig eks-tree.txt
+                    aws s3 cp --only-show-errors eks-tree.sig "s3://$STATE_BUCKET/signatures/eks/$tree-$root.sig"
+                    echo "Signed terraform/eks tree $tree with terraform/root.hcl $root"
+                '''
+            }
+        }
+
+        stage('Plan') {
+            steps {
+                script {
+                    def status = sh(returnStatus: true, script: '''
+                        set -eu
+                        # The operator's machine-managed variables (edge_enabled, operator CIDRs), as amonsul up
+                        # last wrote them.
+                        aws s3 cp --only-show-errors "s3://$STATE_BUCKET/config/operator.auto.tfvars.json" \\
+                          terraform/permanent/operator.auto.tfvars.json
+                        edge=$(jq -r .edge_enabled terraform/permanent/operator.auto.tfvars.json)
+                        [ "$edge" = true ] || {
+                          echo "ERROR: the pipeline only plans with the edge on" >&2
+                          exit 1
+                        }
+                        terragrunt --working-dir terraform/permanent init -lockfile=readonly
+                        # The plan stays in the workspace root: Terragrunt runs a copy of terraform/permanent.
+                        terragrunt --working-dir terraform/permanent plan -lock-timeout=5m -detailed-exitcode -out="$PWD/permanent.tfplan"
+                    ''')
+                    if (status == 0) {
+                        env.HAS_CHANGES = 'false'
+                        currentBuild.description = 'No infrastructure changes'
+                    } else if (status == 2) {
+                        env.HAS_CHANGES = 'true'
+                    } else {
+                        error("terraform plan failed (exit ${status})")
+                    }
+                }
+            }
+        }
+
+        stage('Sign Plan') {
+            when { expression { env.HAS_CHANGES == 'true' } }
+            steps {
+                sh '''
+                    set -eu
+                    terragrunt --working-dir terraform/permanent show -no-color "$PWD/permanent.tfplan" > permanent.plan.txt
+                    cosign sign-blob --yes --tlog-upload=false --key "$COSIGN_KEY" \\
+                      --output-signature permanent.tfplan.sig permanent.tfplan
+                    prefix="s3://$STATE_BUCKET/plans/permanent/$BUILD_NUMBER"
+                    aws s3 cp --only-show-errors permanent.tfplan "$prefix/permanent.tfplan"
+                    aws s3 cp --only-show-errors permanent.tfplan.sig "$prefix/permanent.tfplan.sig"
+                    grep -E '^ *# |^Plan:' permanent.plan.txt
+                    { grep -E '^ *# ' permanent.plan.txt | head -n 15; grep -E '^Plan:' permanent.plan.txt; } > permanent.plan.summary
+                '''
+                archiveArtifacts artifacts: 'permanent.plan.txt'
+            }
+        }
+
+        stage('Approval') {
+            when { expression { env.HAS_CHANGES == 'true' } }
+            steps {
+                script {
+                    def summary = readFile('permanent.plan.summary').trim()
+                    try {
+                        slackSend(
+                            channel: '#devops-alerts',
+                            color: 'warning',
+                            message: "Terraform plan ${env.REVISION.take(12)} is waiting for approval:\n```\n${summary}\n```\n${env.BUILD_URL}input/",
+                            tokenCredentialId: 'slack-token'
+                        )
+                    } catch (Exception error) {
+                        echo "Slack notification could not be sent: ${error.message}"
+                    }
+                }
+                timeout(time: 30, unit: 'MINUTES') {
+                    input message: 'Apply this plan to terraform/permanent? Review permanent.plan.txt (build artifacts) first.',
+                          ok: 'Apply'
+                }
+            }
+        }
+
+        // Apply only the stored plan, and only if its signature verifies.
+        stage('Verify Plan Signature') {
+            when { expression { env.HAS_CHANGES == 'true' } }
+            steps {
+                sh '''
+                    set -eu
+                    rm -f permanent.tfplan permanent.tfplan.sig
+                    prefix="s3://$STATE_BUCKET/plans/permanent/$BUILD_NUMBER"
+                    aws s3 cp --only-show-errors "$prefix/permanent.tfplan" permanent.tfplan
+                    aws s3 cp --only-show-errors "$prefix/permanent.tfplan.sig" permanent.tfplan.sig
+                    cosign verify-blob --key "$COSIGN_KEY" --insecure-ignore-tlog=true \\
+                      --signature permanent.tfplan.sig permanent.tfplan
+                '''
+            }
+        }
+
+        // Never at the same time as a production GitOps push (release job): lock "platform".
+        stage('Apply') {
+            when { expression { env.HAS_CHANGES == 'true' } }
+            options { lock('platform') }
+            steps {
+                sh 'terragrunt --working-dir terraform/permanent apply -lock-timeout=5m "$PWD/permanent.tfplan"'
+            }
+        }
+    }
+}

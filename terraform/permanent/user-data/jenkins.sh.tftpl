@@ -1,0 +1,53 @@
+# Jenkins: the AWS CLI (configure-jenkins-runtime.sh reads SSM with it), the home volume, the controller.
+if ! command -v aws >/dev/null 2>&1; then
+  work_dir=$(mktemp -d)
+  # Zip name and sha256 from jenkins/awscli-exe-linux-x86_64.sha256, recorded after a PGP check.
+  printf '%s' '${awscli_sha256_line}' > "$work_dir/awscli.sha256"
+  awscli_zip=$(awk '{print $2}' "$work_dir/awscli.sha256")
+  curl --fail --show-error --location \
+    "https://awscli.amazonaws.com/$awscli_zip" \
+    --output "$work_dir/$awscli_zip"
+  (cd "$work_dir" && sha256sum -c awscli.sha256)
+  unzip -q "$work_dir/$awscli_zip" -d "$work_dir"
+  "$work_dir/aws/install"
+  rm -rf "$work_dir"
+fi
+
+install -d -m 0755 /opt/amonsul/jenkins-build /srv/jenkins/casc
+mount_retained_volume "${volume_id_nodash}" /srv/jenkins/home Jenkins
+chown 1000:1000 /srv/jenkins/home
+printf '%s' '${jenkins_dockerfile_base64}' | base64 --decode > /opt/amonsul/jenkins-build/Dockerfile
+printf '%s' '${jenkins_plugins_base64}' | base64 --decode > /opt/amonsul/jenkins-build/plugins.txt
+printf '%s' '${jenkins_casc_base64}' | base64 --decode > /srv/jenkins/casc/controller.yaml
+
+docker build --tag amonsul-jenkins-controller:local /opt/amonsul/jenkins-build
+
+cat > /usr/local/sbin/restart-amonsul-jenkins <<'RESTART_SCRIPT'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+docker rm -f jenkins >/dev/null 2>&1 || true
+if [[ -f /srv/jenkins/eks.env && -f /srv/jenkins/eks-ca.pem ]]; then
+  docker run --detach \
+    --name jenkins \
+    --restart unless-stopped \
+    --env-file /srv/jenkins/eks.env \
+    --env KUBERNETES_CA="$(cat /srv/jenkins/eks-ca.pem)" \
+    --env CASC_JENKINS_CONFIG=/var/jenkins_home/casc/controller.yaml \
+    --publish 8080:8080 \
+    --volume /srv/jenkins/home:/var/jenkins_home \
+    --volume /srv/jenkins/casc:/var/jenkins_home/casc:ro \
+    amonsul-jenkins-controller:local
+else
+  docker run --detach \
+    --name jenkins \
+    --restart unless-stopped \
+    --publish 8080:8080 \
+    --volume /srv/jenkins/home:/var/jenkins_home \
+    --volume /srv/jenkins/casc:/var/jenkins_home/casc:ro \
+    amonsul-jenkins-controller:local
+fi
+RESTART_SCRIPT
+chmod 0750 /usr/local/sbin/restart-amonsul-jenkins
+
+/usr/local/sbin/restart-amonsul-jenkins

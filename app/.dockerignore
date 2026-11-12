@@ -1,0 +1,13 @@
+# The production image is an allowlist. This prevents local credentials,
+# Terraform state, Git history, tests, and platform tooling from entering the
+# Docker build context or the resulting application image.
+*
+!Dockerfile
+!app.py
+!app_event_logging.py
+!app_metrics.py
+!weather_errors.py
+!weather_service.py
+!templates/
+!templates/**
+!requirements.lock

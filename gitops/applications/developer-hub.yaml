@@ -1,0 +1,42 @@
+# IDP: the developer portal (gitops/charts/developer-hub) at https://dev.<domain>, operator IPs
+# only. After weather-app (wave 1).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: developer-hub
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+    # CRD defaults (Gateway API, ESO) are not drift: compare like the API server applies.
+    argocd.argoproj.io/compare-options: ServerSideDiff=true
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: cluster-addons
+  source:
+    repoURL: https://gitlab.amonsul.org/mark.etlis/weather-app-deploy.git
+    targetRevision: production
+    path: gitops/charts/developer-hub
+    helm:
+      valueFiles:
+        - ../../values/permanent.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: developer-hub
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 10
+      backoff:
+        duration: 15s
+        factor: 2
+        maxDuration: 5m
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+    # Its HTTPRoute may attach to the Weather Gateway's https listener.
+    managedNamespaceMetadata:
+      labels:
+        amonsul.org/weather-gateway: allowed

@@ -1,0 +1,4 @@
+{{- range .Values.readOnlyGrants }}
+---
+{{ include "amonsul.readOnlyGrant" (dict "root" $ "namespace" .namespace "name" .name "serviceAccount" .serviceAccount "rules" .rules) }}
+{{- end }}

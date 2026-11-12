@@ -1,0 +1,308 @@
+# Grafana-managed alert rules, provisioned from this file (decision 28).
+# Notifications: alerting/policies.yaml and contact-points.yaml.
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: weather-app
+    folder: Alerts
+    interval: 1m
+    rules:
+      - uid: weather-app-down
+        title: Weather app has no pods up
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: mimir
+            model:
+              refId: A
+              expr: 'sum(up{job="weather-app",namespace="weather-app"}) or vector(0)'
+              instant: true
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: lt, params: [1]}
+        for: 3m
+        noDataState: Alerting
+        execErrState: Error
+        labels: {severity: critical}
+        annotations:
+          summary: 'No weather-app pod answers on /metrics.'
+
+      - uid: weather-app-5xx
+        title: Weather app 5xx ratio above 5%
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: mimir
+            model:
+              refId: A
+              # Denominator > 0: no traffic gives no data instead of NaN.
+              expr: 'sum(rate(weather_http_requests_total{namespace="weather-app",status=~"5.."}[5m])) / (sum(rate(weather_http_requests_total{namespace="weather-app"}[5m])) > 0)'
+              instant: true
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [0.05]}
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: warning}
+        annotations:
+          summary: '{{ humanizePercentage $values.A.Value }} of user requests answered with 5xx.'
+
+      - uid: weather-app-latency
+        title: Weather app p95 latency above 1s
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: mimir
+            model:
+              refId: A
+              # ">= 0" drops NaN (endpoints without traffic).
+              expr: 'histogram_quantile(0.95, sum by (le, endpoint) (rate(weather_http_request_duration_seconds_bucket{namespace="weather-app"}[5m]))) >= 0'
+              instant: true
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [1]}
+        for: 10m
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: warning}
+        annotations:
+          summary: 'p95 of {{ $labels.endpoint }} is {{ printf "%.2f" $values.A.Value }}s.'
+
+  - orgId: 1
+    name: cluster
+    folder: Alerts
+    interval: 1m
+    rules:
+      - uid: metrics-missing
+        title: No metrics arriving from the cluster
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: mimir
+            model:
+              refId: A
+              expr: 'count(up == 1) or vector(0)'
+              instant: true
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: lt, params: [1]}
+        for: 5m
+        noDataState: Alerting
+        execErrState: Error
+        labels: {severity: critical}
+        annotations:
+          summary: 'No successful scrape in Mimir: Alloy, the cluster or the network is down. Also fires while the platform is off.'
+
+      - uid: node-not-ready
+        title: Node not ready
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: mimir
+            model:
+              refId: A
+              expr: 'sum by (node) (kube_node_status_condition{condition="Ready",status=~"false|unknown"})'
+              instant: true
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: critical}
+        annotations:
+          summary: 'Node {{ $labels.node }} is not Ready.'
+
+      - uid: pod-not-running
+        title: Pod stuck in Pending, Failed or Unknown
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: mimir
+            model:
+              refId: A
+              expr: 'sum by (namespace, pod, phase) (kube_pod_status_phase{phase=~"Pending|Failed|Unknown"}) > 0'
+              instant: true
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+        for: 15m
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: warning}
+        annotations:
+          summary: '{{ $labels.namespace }}/{{ $labels.pod }} has been {{ $labels.phase }} for 15 minutes.'
+
+      - uid: pod-restarting
+        title: Pod restarting
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 1200, to: 0}
+            datasourceUid: mimir
+            model:
+              refId: A
+              expr: 'sum by (namespace, pod) (increase(kube_pod_container_status_restarts_total[15m]))'
+              instant: true
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [2]}
+        for: 1m
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: warning}
+        annotations:
+          summary: '{{ $labels.namespace }}/{{ $labels.pod }} restarted about {{ printf "%.0f" $values.A.Value }} times in 15 minutes.'
+
+      - uid: node-disk-full
+        title: Node root disk above 85%
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: mimir
+            model:
+              refId: A
+              expr: '1 - node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"}'
+              instant: true
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [0.85]}
+        for: 10m
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: warning}
+        annotations:
+          summary: 'Root disk on {{ $labels.instance }} is {{ humanizePercentage $values.A.Value }} full.'
+
+      - uid: node-memory-full
+        title: Node memory above 90%
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: mimir
+            model:
+              refId: A
+              expr: '1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes'
+              instant: true
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [0.9]}
+        for: 10m
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: warning}
+        annotations:
+          summary: 'Memory on {{ $labels.instance }} is {{ humanizePercentage $values.A.Value }} used.'
+
+  - orgId: 1
+    name: environments
+    folder: Alerts
+    interval: 1m
+    rules:
+      - uid: environment-unreachable
+        title: Environment not reachable
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: mimir
+            model:
+              refId: A
+              # One instance per environment that Argo CD has synced; new environments get 10 minutes.
+              expr: 'max by (environment) (amonsul_environment_http_up) and on (environment) (max by (environment) (amonsul_environment_synced) == 1)'
+              instant: true
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: lt, params: [1]}
+        for: 10m
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: warning}
+        annotations:
+          summary: 'https://env-{{ $labels.environment }}.amonsul.org/healthz has not answered 200 for 10 minutes.'
+
+      - uid: environment-unhealthy
+        title: Environment not Healthy in Argo CD
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: mimir
+            model:
+              refId: A
+              expr: 'max by (environment) (amonsul_environment_healthy)'
+              instant: true
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: lt, params: [1]}
+        for: 15m
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: warning}
+        annotations:
+          summary: 'Argo CD has not reported env-{{ $labels.environment }} Healthy for 15 minutes.'

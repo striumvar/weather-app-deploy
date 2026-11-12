@@ -1,0 +1,4 @@
+{{- range .Values.cloudAccess }}
+---
+{{ include "amonsul.jenkinsCloudAccess" (dict "root" $ "namespace" .namespace "name" .name) }}
+{{- end }}

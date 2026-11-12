@@ -1,0 +1,16 @@
+# Cluster name, region and IRSA role: gitops/values/generated/aws-load-balancer-controller.yaml.
+serviceAccount:
+  create: true
+  name: aws-load-balancer-controller
+nodeSelector:
+  role: weather-app
+tolerations:
+  - key: pool
+    operator: Equal
+    value: production
+    effect: NoSchedule
+# Requests per replica (two replicas; requested nothing before); requests only.
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi

@@ -1,0 +1,9 @@
+apiVersion: v2
+name: jenkins-namespaces
+description: Namespaces where Jenkins runs build pods, and what those pods may do
+type: application
+version: 1.3.0
+dependencies:
+  - name: amonsul-lib
+    version: 0.3.0
+    repository: file://../amonsul-lib

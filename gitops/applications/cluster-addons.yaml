@@ -1,0 +1,100 @@
+# Upstream add-ons with no ordering requirement: one generated Application each, project cluster-addons.
+# Istio, Argo Rollouts and Kyverno stay separate Applications: their order comes from root's sync
+# waves, which do not apply to Applications an ApplicationSet generates.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: cluster-addons
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  syncPolicy:
+    # Deleting this ApplicationSet never deletes the add-ons.
+    preserveResourcesOnDeletion: true
+  generators:
+    - list:
+        elements:
+          - name: aws-load-balancer-controller
+            repoURL: https://aws.github.io/eks-charts
+            version: 3.4.2
+            namespace: kube-system
+            annotations: {}
+            syncOptions: [ServerSideApply=true, RespectIgnoreDifferences=true]
+            # The chart generates a new webhook certificate on every render; keep the one in the cluster.
+            ignoreDifferences:
+              - group: admissionregistration.k8s.io
+                kind: MutatingWebhookConfiguration
+                jqPathExpressions: [".webhooks[].clientConfig.caBundle"]
+              - group: admissionregistration.k8s.io
+                kind: ValidatingWebhookConfiguration
+                jqPathExpressions: [".webhooks[].clientConfig.caBundle"]
+              - kind: Secret
+                name: aws-load-balancer-tls
+                jsonPointers: [/data]
+          - name: external-dns
+            repoURL: https://kubernetes-sigs.github.io/external-dns
+            version: 1.21.1
+            namespace: kube-system
+            annotations: {}
+            syncOptions: [ServerSideApply=true]
+            ignoreDifferences: []
+          - name: metrics-server
+            repoURL: https://kubernetes-sigs.github.io/metrics-server/
+            version: 3.14.0
+            namespace: kube-system
+            annotations: {}
+            syncOptions: [ServerSideApply=true]
+            ignoreDifferences: []
+          - name: k8s-monitoring
+            repoURL: https://grafana.github.io/helm-charts
+            version: 4.5.5
+            namespace: monitoring
+            annotations: {}
+            syncOptions: [CreateNamespace=true, ServerSideApply=true]
+            ignoreDifferences: []
+  template:
+    metadata:
+      name: '{{ .name }}'
+      namespace: argocd
+    spec:
+      project: cluster-addons
+      sources:
+        - repoURL: '{{ .repoURL }}'
+          chart: '{{ .name }}'
+          targetRevision: '{{ .version }}'
+          helm:
+            releaseName: '{{ .name }}'
+            # Hand-written values, then the infrastructure facts generated from Terraform outputs
+            # (scripts/render-infra-values.py). An add-on without generated values has no such file.
+            valueFiles:
+              - '$values/gitops/values/{{ .name }}.yaml'
+              - '$values/gitops/values/generated/{{ .name }}.yaml'
+            ignoreMissingValueFiles: true
+        - repoURL: https://gitlab.amonsul.org/mark.etlis/weather-app-deploy.git
+          targetRevision: production
+          ref: values
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: '{{ .namespace }}'
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        retry:
+          limit: 10
+          backoff:
+            duration: 15s
+            factor: 2
+            maxDuration: 5m
+  templatePatch: |
+    {{- with .annotations }}
+    metadata:
+      annotations: {{ toJson . }}
+    {{- end }}
+    spec:
+      syncPolicy:
+        syncOptions: {{ toJson .syncOptions }}
+      {{- with .ignoreDifferences }}
+      ignoreDifferences: {{ toJson . }}
+      {{- end }}

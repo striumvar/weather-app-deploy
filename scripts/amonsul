@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+script_path=$(readlink -f "${BASH_SOURCE[0]}")
+repo_root=$(cd "$(dirname "$script_path")/.." && pwd)
+action=${1:-help}
+region=${AWS_REGION:-${AWS_DEFAULT_REGION:-us-east-1}}
+
+# AWS CLI v2 shows output in a terminal through less, which stops unattended runs until q is pressed.
+export AWS_PAGER=""
+
+usage() {
+  cat <<'USAGE'
+Usage: amonsul up|down|status|hosts-up|hosts-down
+
+  up          Bring up the whole platform: edge, service hosts, EKS, bootstrap, checks.
+              No prompts; stops on unexpected plan actions.
+  down        Take the whole platform down to nothing billable. No prompts; stops on unexpected plan actions.
+  status      Show the current EC2 state of the four permanent service instances
+  hosts-up    Start only the four permanent service EC2 instances
+  hosts-down  Stop only the four permanent service EC2 instances
+USAGE
+}
+
+# The four service hosts by the IDs in the Terraform state, never by a tag search.
+load_ids() {
+  # shellcheck source=lib/tf.sh
+  source "$repo_root/scripts/lib/tf.sh"
+  mapfile -t ids < <(tf "$repo_root/terraform/permanent" output -json service_instance_ids | jq -r '.[]')
+  [[ ${#ids[@]} == 4 ]] || { echo "ERROR: expected 4 service instances, found ${#ids[@]}" >&2; exit 1; }
+}
+
+case "$action" in
+  up|down)
+    exec "$repo_root/scripts/platform.sh" "$action"
+    ;;
+  hosts-up)
+    load_ids
+    aws ec2 start-instances --region "$region" --instance-ids "${ids[@]}" >/dev/null
+    aws ec2 wait instance-running --region "$region" --instance-ids "${ids[@]}"
+    echo "GitLab, Vault, Jenkins and the monitoring host are running."
+    ;;
+  hosts-down)
+    load_ids
+    aws ec2 stop-instances --region "$region" --instance-ids "${ids[@]}" >/dev/null
+    aws ec2 wait instance-stopped --region "$region" --instance-ids "${ids[@]}"
+    echo "GitLab, Vault, Jenkins and monitoring are stopped, not terminated."
+    ;;
+  status)
+    load_ids
+    aws ec2 describe-instances --region "$region" --instance-ids "${ids[@]}" \
+      --query 'Reservations[].Instances[].[Tags[?Key==`Component`]|[0].Value,State.Name,InstanceId,PrivateIpAddress]' \
+      --output text | sort
+    ;;
+  help|-h|--help)
+    usage
+    ;;
+  *)
+    usage >&2
+    echo "ERROR: unknown command: $action" >&2
+    exit 2
+    ;;
+esac
